@@ -1,6 +1,6 @@
 import { api } from './api.js';
-import { h, put, clear, debounce, toast, dialog, markedText, queryRegex, prefs } from './util.js';
-import { folderLayout, bundle, colPathAfterTick, groupHits } from './folders.js';
+import { h, put, clear, debounce, toast, dialog, markedText, highlight, queryRegex, prefs } from './util.js';
+import { folderLayout, bundle, colPathAfterTick, nameMatches, contentGroups } from './folders.js';
 import { groupTopics } from './topics.js';
 import { TextView } from './textview.js';
 import { tableView, sqliteView } from './views.js';
@@ -145,6 +145,13 @@ function copyNote(sid) {
   return c ? h('span', { class: 'muted', style: { fontWeight: 400 } }, `  (${c})`) : null;
 }
 
+// highlight each search term inside a file name
+function markedName(name, q) {
+  const terms = [...String(q).matchAll(/"([^"]+)"|(\S+)/g)].map((m) => (m[1] ?? m[2]).replace(/\*$/, ''))
+    .filter((t) => t && !/^(AND|OR|NOT)$/.test(t)).map((t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  return terms.length ? highlight(name, new RegExp(terms.join('|'), 'gi')) : [document.createTextNode(name)];
+}
+
 function labelOf(sid) {
   const n = S.nodes.get(sid);
   return n ? (n.path || n.name || '(unnamed)') : `#${sid}`;
@@ -224,7 +231,7 @@ async function runSearch() {
     s.hits = r.hits;
     const secs = new Set(r.hits.map((x) => x.section_id)).size;
     const where = params.sections ? ` (ticked categories only)` : '';
-    s.el.searchInfo.textContent = `${r.hits.length}${r.truncated ? '+' : ''} hits in ${secs} sections${where}, ${Math.round(performance.now() - t0)} ms`;
+    s.el.searchInfo.textContent = `${r.hits.length}${r.truncated ? '+' : ''} hits in ${secs} files${where}, ${Math.round(performance.now() - t0)} ms`;
   } catch (e) {
     s.el.searchInfo.textContent = e.message;
     s.hits = [];
@@ -321,28 +328,36 @@ function drawNavList() {
   const L = clear(s.el.list);
   if (s.hits) {
     L.append(h('div', { class: 'group' }, 'Search results', h('button', { class: 'btn link', type: 'button', onclick: () => { s.search.q = ''; s.el.nav.querySelector('input.field').value = ''; runSearch(); } }, 'clear')));
-    // two groups: command-output sections, and embedded files that contain the match
-    const g = groupHits(s.hits, (sid) => (s.nodes.get(sid) || {}).kind);
-    s.hitsOpen = s.hitsOpen || { sections: true, files: true };
+    // two groups: files whose name matches the search, and files whose content has it
+    const scope = s.search.scoped && s.ticked.length ? new Set(tickedSections()) : null;
+    const named = nameMatches([...s.nodes].map(([id, n]) => [id, n.path || n.name || '']), s.search.q, s.search.mode, scope);
+    const content = contentGroups(s.hits);
+    s.hitsOpen = s.hitsOpen || { names: true, content: true };
     const box = h('div', { class: 'hits' });
-    const part = (key, title, entries, nHits) => {
-      if (!entries.length) return;
+    const head = (key, title, note) => {
       const open = s.hitsOpen[key];
       box.append(h('div', { class: 'hit-group', role: 'button', tabindex: '0', 'aria-expanded': String(open),
         onclick: () => { s.hitsOpen[key] = !open; drawNavList(); } },
-      h('span', { class: 'tw' }, open ? '▾' : '▸'), h('span', { class: 'lbl' }, title),
-      h('span', { class: 'muted' }, `${nHits} hits in ${entries.length}`)));
-      if (!open) return;
-      for (const [sid, list] of entries.slice(0, 400)) {
+      h('span', { class: 'tw' }, open ? '▾' : '▸'), h('span', { class: 'lbl' }, title), h('span', { class: 'muted' }, note)));
+      return open;
+    };
+    const more = (n) => { if (n > 400) box.append(h('div', { class: 'muted', style: { padding: '4px 12px', fontSize: '12px' } }, `${n - 400} more; refine the search.`)); };
+    if (named.length && head('names', 'File name matches', `${named.length} files`)) {
+      for (const sid of named.slice(0, 400)) {
+        box.append(h('div', { class: 'hit', onclick: () => openSection(sid) },
+          h('div', { class: 'sec' }, h('span', { class: 'lbl' }, markedName(labelOf(sid), s.search.q), copyNote(sid)))));
+      }
+      more(named.length);
+    }
+    if (content.length && head('content', 'Files containing it', `${s.hits.length} hits in ${content.length}`)) {
+      for (const [sid, list] of content.slice(0, 400)) {
         box.append(h('div', { class: 'hit', onclick: () => openSection(sid, list[0].line, s.search.q) },
           h('div', { class: 'sec' }, h('span', { class: 'lbl' }, labelOf(sid), copyNote(sid)), h('span', { class: 'muted' }, String(list.length))),
           h('div', { class: 'snip' }, `${list[0].line}: `, markedText(list[0].snippet))));
       }
-      if (entries.length > 400) box.append(h('div', { class: 'muted', style: { padding: '4px 12px', fontSize: '12px' } }, `${entries.length - 400} more; refine the search.`));
-    };
-    part('sections', 'Sections', g.sections, g.sectionHits);
-    part('files', 'Files', g.files, g.fileHits);
-    if (!s.hits.length) box.append(h('div', { class: 'empty', style: { padding: '12px' } }, 'No matches.'));
+      more(content.length);
+    }
+    if (!s.hits.length && !named.length) box.append(h('div', { class: 'empty', style: { padding: '12px' } }, 'No matches.'));
     L.append(box);
   }
   if (document.documentElement.dataset.theme === 'columns') { drawColumns(L); return; }

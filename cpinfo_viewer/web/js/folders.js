@@ -73,15 +73,39 @@ export function colPathAfterTick(path, ticked, name) {
 
 // Search results in two groups: command-output sections, and embedded files that contain the match.
 // Each group lists [section id, its hits] in order of first appearance.
-export function groupHits(hits, kindOf) {
-  const sections = new Map(), files = new Map();
-  let sectionHits = 0, fileHits = 0;
+// Search results, part 1: files whose NAME matches. `names` is [[id, name-or-path], ...]. Same rules as the
+// content search: "word" = whole word (letters/digits bound it, so "cpm" matches cpm.conf and CPM_LOG but not
+// cpmstatus), "contains" = substring; case-insensitive; every term must match; "quoted phrase" is one term;
+// AND/OR/NOT are ignored; a trailing * is a prefix. `scope` (a Set of ids) limits it to ticked categories.
+export function nameMatches(names, q, mode, scope = null) {
+  const terms = [];
+  for (const m of String(q || '').matchAll(/"([^"]+)"|(\S+)/g)) {
+    const t = (m[1] ?? m[2]).trim();
+    if (t && !(m[2] && /^(AND|OR|NOT)$/.test(t))) terms.push(t.toLowerCase());
+  }
+  if (!terms.length) return [];
+  const esc = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const tests = terms.map((t) => {
+    if (mode === 'contains') return (n) => n.includes(t.replace(/\*$/, ''));
+    const prefix = t.endsWith('*');
+    const re = new RegExp(`(?<![a-z0-9])${esc(prefix ? t.slice(0, -1) : t)}${prefix ? '' : '(?![a-z0-9])'}`);
+    return (n) => re.test(n);
+  });
+  const out = [];
+  for (const [id, name] of names) {
+    if (scope && !scope.has(id)) continue;
+    const n = String(name).toLowerCase();
+    if (tests.every((t) => t(n))) out.push(id);
+  }
+  return out;
+}
+
+// Search results, part 2: files whose CONTENT has the match, as [[id, hits], ...] in ranked order.
+export function contentGroups(hits) {
+  const m = new Map();
   for (const x of hits) {
-    const isFile = kindOf(x.section_id) === 'file';
-    const m = isFile ? files : sections;
     if (!m.has(x.section_id)) m.set(x.section_id, []);
     m.get(x.section_id).push(x);
-    if (isFile) fileHits++; else sectionHits++;
   }
-  return { sections: [...sections], files: [...files], sectionHits, fileHits };
+  return [...m];
 }

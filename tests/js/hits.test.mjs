@@ -1,17 +1,25 @@
 import assert from 'node:assert/strict';
-import { groupHits } from '../../cpinfo_viewer/web/js/folders.js';
+import { nameMatches, contentGroups } from '../../cpinfo_viewer/web/js/folders.js';
 
-const kinds = { 1: 'section', 2: 'subsection', 3: 'file', 4: 'file' };
-const hits = [
-  { section_id: 3, line: 9 }, { section_id: 1, line: 2 }, { section_id: 3, line: 12 },
-  { section_id: 2, line: 5 }, { section_id: 4, line: 1 }, { section_id: 1, line: 7 },
+const names = [
+  [1, '/opt/CPsuite-R82/fw1/conf/cpm.conf'], [2, 'cpmstatus'], [3, '/var/log/cpm/cpm.elg'],
+  [4, '/opt/CPshrd-R82/conf/cpmi_server.xml'], [5, 'ifconfig -a'], [6, '/etc/fw.boot/modules/CPM_LOG'],
 ];
-const g = groupHits(hits, (sid) => kinds[sid]);
-// order of first appearance is kept (search ranks them); each entry is [sid, its hits]
-assert.deepEqual(g.sections.map(([sid, l]) => [sid, l.map((x) => x.line)]), [[1, [2, 7]], [2, [5]]]);
-assert.deepEqual(g.files.map(([sid, l]) => [sid, l.map((x) => x.line)]), [[3, [9, 12]], [4, [1]]]);
-assert.equal(g.sectionHits, 3);
-assert.equal(g.fileHits, 3);
-// unknown kind counts as a section
-assert.equal(groupHits([{ section_id: 9, line: 1 }], () => undefined).sections.length, 1);
+// word mode: whole word only, case-insensitive; "cpmstatus" and "cpmi_server" are not the word "cpm"
+assert.deepEqual(nameMatches(names, 'cpm', 'word'), [1, 3, 6]);
+// contains: any substring
+assert.deepEqual(nameMatches(names, 'cpm', 'contains'), [1, 2, 3, 4, 6]);
+// several terms: all must be in the name; a quoted phrase stays one term; operators are ignored
+assert.deepEqual(nameMatches(names, 'cpm log', 'word'), [3, 6]);
+assert.deepEqual(nameMatches(names, 'conf AND cpm', 'word'), [1]);
+assert.deepEqual(nameMatches(names, '"ifconfig -a"', 'contains'), [5]);
+// a trailing * in word mode is a prefix
+assert.deepEqual(nameMatches(names, 'cpm*', 'word'), [1, 2, 3, 4, 6]);
+// scope limits it (ticked categories only)
+assert.deepEqual(nameMatches(names, 'cpm', 'word', new Set([3, 5])), [3]);
+assert.deepEqual(nameMatches(names, '  ', 'word'), []);
+
+// content hits grouped per file, in ranked order of first appearance
+const hits = [{ section_id: 3, line: 9 }, { section_id: 1, line: 2 }, { section_id: 3, line: 12 }];
+assert.deepEqual(contentGroups(hits).map(([sid, l]) => [sid, l.map((x) => x.line)]), [[3, [9, 12]], [1, [2]]]);
 console.log('hits ok');
