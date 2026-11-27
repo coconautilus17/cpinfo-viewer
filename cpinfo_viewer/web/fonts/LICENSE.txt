@@ -1,0 +1,4 @@
+The font files in this folder are distributed under the SIL Open Font License, Version 1.1
+(https://openfontlicense.org): IBM Plex Sans/Mono/Sans Condensed, Inter, Space Grotesk, JetBrains Mono,
+DM Sans, DM Mono, Source Sans 3, Source Code Pro, Newsreader, Libre Franklin, Manrope, Fira Code.
+Copyright remains with their respective authors. Latin subsets, as served by Google Fonts.

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cpinfo-viewer starter profile (original work, MIT). -->
+<sections>
+  <section name="df -k">
+    <regex value="^(\S+)\s+(\d+|1K-blocks)\s+(\d+|Used)\s+(\d+|Available)\s+(\d+%|Use%)\s+(.+)$"/>
+  </section>
+  <section name="netstat -nap">
+    <regex value="^(tcp6?|udp6?|Proto)\s+(\d+|Recv-Q)\s+(\d+|Send-Q)\s+(Local Address|\S+)\s+(Foreign Address|\S+)\s+([A-Z_]*)\s*(.*)$"/>
+    <headers><item value="Proto"/><item value="Recv-Q"/><item value="Send-Q"/><item value="Local"/><item value="Foreign"/><item value="State"/><item value="PID/Program"/></headers>
+  </section>
+  <section name="ps auxww">
+    <regex value="^(\S+)\s+(\d+|PID)\s+(\S+)\s+(\S+)\s+(\d+|VSZ)\s+(\d+|RSS)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(.*)$"/>
+  </section>
+  <section name="Hotfix versions">
+    <separators><item value=";"/></separators>
+    <headers><item value="File"/><item value="Version"/><item value="Name"/><item value="Module"/><item value="Comment"/></headers>
+  </section>
+  <section name="CP components">
+    <separators><item value="&#9;"/></separators>
+  </section>
+</sections>

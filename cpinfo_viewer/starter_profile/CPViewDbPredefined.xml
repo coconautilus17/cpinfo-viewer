@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cpinfo-viewer starter CPView chart presets (original work, MIT). Same format as DiagnosticsView's. -->
+<categories>
+  <category name="Performance">
+    <series name="CPU usage" table="UM_STAT_UM_CPU_UM_CPU_ORDERED_TABLE" axis_x="Timestamp" axis_y="cpu_usage" identifier="name_of_cpu" type="Line"/>
+    <series name="CPU I/O wait" table="UM_STAT_UM_CPU_UM_CPU_ORDERED_TABLE" axis_x="Timestamp" axis_y="cpu_io_wait" identifier="name_of_cpu" type="Line"/>
+  </category>
+  <category name="Memory">
+    <series name="Used" table="UM_STAT_UM_MEMORY" axis_x="Timestamp" axis_y="real_used" type="Line"/>
+    <series name="Swap used" table="UM_STAT_UM_MEMORY" axis_x="Timestamp" axis_y="swap_used" type="Line"/>
+    <series name="Kernel memory used" table="fw_memory" axis_x="Timestamp" axis_y="used_kernel_mem" type="Line"/>
+  </category>
+  <category name="Disk">
+    <series name="Used" table="UM_STAT_UM_DISK_UM_DISK_TABLE" axis_x="Timestamp" axis_y="disk_used" identifier="disk_path" type="Line"/>
+  </category>
+  <category name="Connections">
+    <series name="Concurrent" table="fw_network_stats" axis_x="Timestamp" axis_y="total_concurrent_conns" type="Line"/>
+    <series name="New per second" table="fw_network_stats" axis_x="Timestamp" axis_y="total_conn_rate" type="Line"/>
+  </category>
+  <category name="Interfaces">
+    <series name="RX drops" table="UM_STAT_UM_HW_UM_IF_ERR_STATISTICS_TABLE" axis_x="Timestamp" axis_y="if_rx_drops" identifier="if_name" type="Line"/>
+    <series name="RX errors" table="UM_STAT_UM_HW_UM_IF_ERR_STATISTICS_TABLE" axis_x="Timestamp" axis_y="if_rx_errors" identifier="if_name" type="Line"/>
+    <series name="RX bits/s" table="UM_STAT_UM_HW_UM_IF_RX_STATISTICS_TABLE" axis_x="Timestamp" axis_y="if_rx_bits_throughput" identifier="if_name" type="Line"/>
+    <series name="TX bits/s" table="UM_STAT_UM_HW_UM_IF_TX_STATISTICS_TABLE" axis_x="Timestamp" axis_y="if_tx_bits_throughput" identifier="if_name" type="Line"/>
+  </category>
+  <category name="Policy">
+    <series name="Installation" table="fw_policy" axis_x="last_install_time" axis_y="last_policy_name" type="Scatter"/>
+  </category>
+  <category name="Cluster">
+    <series name="State" table="UM_STAT_UM_SYSTEM" axis_x="Timestamp" axis_y="cluster_status" type="Marker"/>
+  </category>
+</categories>

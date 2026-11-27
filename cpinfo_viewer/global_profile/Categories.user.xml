@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<categories>
+  <SIC auto_keywords="" auto_content="false" auto_min_hits="3" auto_words="SIC,CPCA,p12,ica,internalCA,crl,cpd" replace="true" />
+  <HTTPD auto_keywords="" auto_content="false" auto_min_hits="3" auto_words="web,httpd,httpd2,ssl,apache,jetty,crt" replace="true" />
+</categories>

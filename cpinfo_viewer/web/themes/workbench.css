@@ -1,0 +1,30 @@
+/* Workbench: an IDE. Slim title bar, activity bar, dense explorer, editor tabs, General Info in a bottom panel, status bar. */
+[data-theme="workbench"] { --font-ui: "Source Sans 3", system-ui, sans-serif; --font-mono: "Source Code Pro", ui-monospace, monospace; --radius: 2px; --row: 20px; }
+[data-theme="workbench"] body { font-size: 13px; display: grid; grid-template-columns: 46px minmax(0, 1fr); grid-template-rows: 36px minmax(0, 1fr) 0 24px; }
+[data-theme="workbench"] .top { grid-column: 1 / -1; height: 36px; background: var(--bg); border-bottom: 1px solid var(--soft); font-size: 12px; gap: 8px; }
+[data-theme="workbench"] .nav { display: none; }
+[data-theme="workbench"] .top select, [data-theme="workbench"] .top .btn { min-height: 24px; font-size: 12px; padding: 0 6px; }
+[data-theme="workbench"] #activity { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; background: var(--ink); grid-row: 2 / 3; }
+[data-theme="workbench"] #activity a { color: color-mix(in srgb, var(--bg) 60%, var(--ink)); text-decoration: none; font: 600 10px var(--font-mono); text-align: center; padding: 11px 0; }
+[data-theme="workbench"] #activity a:hover { color: var(--bg); }
+[data-theme="workbench"] #app { grid-row: 2 / 3; height: auto; }
+[data-theme="workbench"] #statusbar { display: flex; align-items: center; grid-column: 1 / -1; grid-row: 4; background: var(--acc); color: var(--acc-ink); font: 11.5px var(--font-mono); padding: 0 10px; white-space: pre; overflow: hidden; }
+[data-theme="workbench"] .viewer { grid-template-columns: var(--navw, clamp(200px, 22%, 380px)) 4px minmax(0, 1fr); }
+[data-theme="workbench"] .nav-pane { background: var(--bg); border-right: 1px solid var(--soft); }
+[data-theme="workbench"] .nav-search { padding: 6px 8px; }
+[data-theme="workbench"] .nav-scroll { font: 13px var(--font-ui); }
+[data-theme="workbench"] .group { background: color-mix(in srgb, var(--soft) 60%, var(--bg)); border: 0; font-size: 11px; margin: 0; padding: 3px 10px; }
+[data-theme="workbench"] .trow { padding: 1px 10px; }
+[data-theme="workbench"] .trow.sel { background: color-mix(in srgb, var(--acc) 22%, var(--bg)); color: var(--ink); outline: 1px solid var(--acc); outline-offset: -1px; }
+[data-theme="workbench"] .main-pane { display: flex; flex-direction: column; }
+[data-theme="workbench"] .tabs { order: 1; background: var(--bg); border-bottom: 1px solid var(--soft); padding: 0; gap: 0; }
+[data-theme="workbench"] .tab { border-right: 1px solid var(--soft); padding: 6px 12px; }
+[data-theme="workbench"] .tab.on { background: var(--panel); box-shadow: inset 0 2px 0 var(--acc); font-weight: 400; }
+[data-theme="workbench"] .toolbar { order: 2; padding: 3px 10px; }
+[data-theme="workbench"] .content { order: 3; }
+[data-theme="workbench"] .gi { order: 4; flex: none; max-height: 220px; overflow: auto; border-top: 1px solid var(--rule); border-bottom: 0; padding: 6px 14px 10px; background: var(--bg); }
+[data-theme="workbench"] .gi-host { font-size: 15px; }
+[data-theme="workbench"] .gi-cols { margin-top: 4px; gap: 16px; }
+[data-theme="workbench"] .lead i { display: none; }
+[data-theme="workbench"] .lead { justify-content: space-between; padding: 1px 0; }
+[data-theme="workbench"] .tv-row .n { border-right: 0; }

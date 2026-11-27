@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Library columns. Same format as GeneralInfo.xml; for one label the first item that matches wins. -->
+<tabs>
+  <Facts>
+    <item label="Hostname" section="hostname" line="7" regex="^(\S+)" append="false"/>
+    <item label="Hostname" section="uname -a" regex="^Linux\s+(\S+)" append="false"/>
+    <item label="Type" section="General Info" regex="^Type:\s*(.+)$" append="false">
+      <condition type="Contains" value="MGMT" text="Management"/>
+      <condition type="Contains" value="STANDALONE" text="Standalone"/>
+      <condition type="Contains" value="MDS" text="MDS"/>
+      <condition type="Contains" value="GW" text="Gateway"/>
+    </item>
+    <item label="Type" section="General Info" regex="^Type:\s*(.+)$" append="false"/>
+    <item label="Type" section="FW1" line="11" regex="(.*)" append="false">
+      <condition type="Exactly" value="key: Management 1" text="Management"/>
+    </item>
+    <item label="Type" section="FW1" line="7" regex="(.*)" append="false">
+      <condition type="Exactly" value="key: FireWall 1" text="Gateway"/>
+    </item>
+    <item label="Version" section="General Info" regex="^Version:\s*(\S+)" append="false"/>
+    <item label="Version" section="FireWall-1 Version Information" line="4" regex="version\s+(\S+)" append="false"/>
+    <item label="Date" section="date" line="7" regex="^(.+)$" append="false"/>
+    <item label="Model" section="OS Assets" regex="^Model:\s*(.+)$" append="false"/>
+    <item label="Model" section="OS Assets" regex="^Platform:\s*(.+)$" append="false"/>
+  </Facts>
+</tabs>

@@ -1,0 +1,72 @@
+// Custom-category folder slots: ticked customs first (tick order), then unticked ones in profile
+// order, up to `slots`. Everything else goes to the "More categories" dropdown.
+export const CUSTOM_FOLDER_SLOTS = 5;
+
+export function folderLayout(customs, ticked, slots = CUSTOM_FOLDER_SLOTS) {
+  const tickedCustom = ticked.filter((t) => customs.includes(t));
+  const folders = tickedCustom.slice(0, slots);
+  for (const c of customs) {
+    if (folders.length >= slots) break;
+    if (!ticked.includes(c)) folders.push(c);
+  }
+  const overflow = customs.filter((c) => !folders.includes(c));
+  return { folders, overflow };
+}
+
+export const EXT_GROUP_MIN_FILES = 40;   // a folder with more loose files than this is split by file type
+const EXT_GROUP_MIN_SIZE = 5;               // an extension needs this many files to get its own group
+
+// Group file sections (absolute paths) into a folder tree; chains of single-child folders are merged
+// ("CPsuite-R82/fw1"). Non-path sections come back in `plain`, in their original order.
+export function bundle(items) {
+  const plain = [];
+  const root = { name: '', path: '', dirs: new Map(), files: [] };
+  for (const it of items) {
+    if (!it.label || it.label[0] !== '/') { plain.push(it); continue; }
+    const parts = it.label.split('/').filter(Boolean);
+    let node = root;
+    for (const p of parts.slice(0, -1)) {
+      if (!node.dirs.has(p)) node.dirs.set(p, { name: p, path: node.path + '/' + p, dirs: new Map(), files: [] });
+      node = node.dirs.get(p);
+    }
+    node.files.push({ ...it, name: parts[parts.length - 1] || it.label });
+  }
+  const finish = (node, top) => {
+    let name = top ? '/' + node.name : node.name;
+    let cur = node;
+    while (cur.dirs.size === 1 && cur.files.length === 0) {   // merge single-child chains
+      const [only] = cur.dirs.values();
+      name += '/' + only.name;
+      cur = only;
+    }
+    const folders = [...cur.dirs.values()].sort((a, b) => a.name.localeCompare(b.name)).map((d) => finish(d, false));
+    let files = cur.files.slice().sort((a, b) => a.name.localeCompare(b.name));
+    if (files.length > EXT_GROUP_MIN_FILES) {
+      const byExt = new Map();
+      for (const f of files) {
+        const m = f.name.match(/(\.[^.]+)$/);
+        const ext = m ? m[1] : '';
+        if (!byExt.has(ext)) byExt.set(ext, []);
+        byExt.get(ext).push(f);
+      }
+      const groups = [...byExt.entries()].filter(([ext, fs]) => ext && fs.length >= EXT_GROUP_MIN_SIZE)
+        .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
+      for (const [ext, fs] of groups) folders.push({ name: '*' + ext, path: cur.path + '/*' + ext, folders: [], files: fs, count: fs.length });
+      const grouped = new Set(groups.flatMap(([, fs]) => fs));
+      files = files.filter((f) => !grouped.has(f));
+    }
+    const count = files.length + folders.reduce((n, f) => n + f.count, 0);
+    return { name, path: cur.path, folders, files, count };
+  };
+  const folders = [...root.dirs.values()].sort((a, b) => a.name.localeCompare(b.name)).map((d) => finish(d, true));
+  return { plain, folders };
+}
+
+// Columns theme: what the browse columns show after a category is ticked or unticked.
+// Ticked categories are a filter: their sections are shown together under the 'ticked' entry.
+// `ticked` is the list AFTER the change.
+export function colPathAfterTick(path, ticked, name) {
+  if (ticked.length && (ticked.includes(name) || path[0] === 'ticked')) return ['ticked'];
+  if (path[0] === 'ticked') return [];
+  return path;
+}

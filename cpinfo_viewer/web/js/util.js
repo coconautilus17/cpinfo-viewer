@@ -1,0 +1,113 @@
+// DOM helpers. All data from cpinfo files goes in as text, never as HTML.
+export function h(tag, attrs = {}, ...kids) {
+  const el = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v === null || v === undefined || v === false) continue;
+    if (k === 'class') el.className = v;
+    else if (k === 'style' && typeof v === 'object') Object.assign(el.style, v);
+    else if (k.startsWith('on') && typeof v === 'function') el.addEventListener(k.slice(2).toLowerCase(), v);
+    else if (k === 'text') el.textContent = v;
+    else if (v === true) el.setAttribute(k, '');
+    else el.setAttribute(k, v);
+  }
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+// Append children, flattening arrays and skipping null/false (native append would print them as text).
+export function put(el, ...kids) {
+  for (const kid of kids.flat(Infinity)) {
+    if (kid === null || kid === undefined || kid === false) continue;
+    el.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return el;
+}
+
+export function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
+
+export function debounce(fn, ms) {
+  let t;
+  return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };
+}
+
+export function fmtBytes(n) {
+  if (!n) return '0 B';
+  const u = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0;
+  while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
+  return (i ? n.toFixed(n < 10 ? 1 : 0) : n) + ' ' + u[i];
+}
+
+export function fmtDate(iso) {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (isNaN(d)) return iso;
+  const p = (x) => String(x).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+// Snippets from the server mark matches with \x02 ... \x03. Build text + <mark> nodes.
+export function markedText(s) {
+  const out = [];
+  const parts = String(s).split(/(\x02[^\x03]*\x03)/);
+  for (const p of parts) {
+    if (p.startsWith('\x02')) out.push(h('mark', {}, p.slice(1, -1)));
+    else if (p) out.push(document.createTextNode(p));
+  }
+  return out;
+}
+
+// Highlight every match of `re` in `text` as <mark> nodes.
+export function highlight(text, re) {
+  if (!re) return [document.createTextNode(text)];
+  const out = [];
+  let last = 0;
+  re.lastIndex = 0;
+  let m;
+  while ((m = re.exec(text)) !== null) {
+    if (m[0] === '') { re.lastIndex++; continue; }
+    if (m.index > last) out.push(document.createTextNode(text.slice(last, m.index)));
+    out.push(h('mark', {}, m[0]));
+    last = m.index + m[0].length;
+  }
+  if (last < text.length) out.push(document.createTextNode(text.slice(last)));
+  return out;
+}
+
+export function queryRegex(q, mode) {
+  q = (q || '').trim();
+  if (!q) return null;
+  const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (mode === 'contains') return new RegExp(esc, 'gi');
+  return new RegExp('(?<![\\w])' + esc.split(/\s+/).join('\\s+') + '(?![\\w])', 'gi');
+}
+
+export function toast(msg, ms = 2200) {
+  const t = h('div', { class: 'toast', role: 'status' }, msg);
+  document.body.append(t);
+  setTimeout(() => t.remove(), ms);
+}
+
+export function dialog(title, body, buttons) {
+  return new Promise((resolve) => {
+    const back = h('div', { class: 'dlg-back' });
+    const close = (v) => { back.remove(); resolve(v); };
+    const box = h('div', { class: 'dlg', role: 'dialog', 'aria-label': title },
+      h('h2', {}, title), body,
+      h('div', { class: 'row', style: { justifyContent: 'flex-end' } },
+        buttons.map(([label, value, cls]) => h('button', { class: 'btn ' + (cls || ''), type: 'button', onclick: () => close(value) }, label))));
+    back.addEventListener('click', (e) => { if (e.target === back) close(null); });
+    back.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
+    back.append(box);
+    document.body.append(back);
+    (box.querySelector('input, textarea, button.primary') || box.querySelector('button'))?.focus();
+  });
+}
+
+export const prefs = {
+  get() { try { return JSON.parse(localStorage.getItem('cpv.prefs') || '{}'); } catch { return {}; } },
+  set(patch) { const p = { ...prefs.get(), ...patch }; try { localStorage.setItem('cpv.prefs', JSON.stringify(p)); } catch {} return p; },
+};

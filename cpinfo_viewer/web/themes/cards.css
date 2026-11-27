@@ -1,0 +1,40 @@
+/* Cards: floating rounded panels on a tinted desk, tiles for General Info, toggle switches, pills. */
+[data-theme="cards"] { --font-ui: "DM Sans", system-ui, sans-serif; --font-mono: "DM Mono", ui-monospace, monospace; --radius: 12px; --row: 23px; }
+[data-theme="cards"] body { background: color-mix(in srgb, var(--bg) 88%, var(--ink)); }
+[data-theme="cards"] .top { margin: 12px 12px 0; border: 0; border-radius: 18px; height: 54px; box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 8%, transparent); }
+[data-theme="cards"] .nav { background: var(--bg); border-radius: 999px; padding: 3px; }
+[data-theme="cards"] .nav a { padding: 6px 14px; margin: 0; border-radius: 999px; }
+[data-theme="cards"] .nav a.on { background: var(--panel); box-shadow: 0 1px 4px color-mix(in srgb, var(--ink) 15%, transparent); }
+[data-theme="cards"] .btn, [data-theme="cards"] .top select { border-radius: 999px; border-color: transparent; background: var(--bg); }
+[data-theme="cards"] .btn.primary, [data-theme="cards"] .btn.on { background: var(--ink); color: var(--panel); }
+[data-theme="cards"] .field { border-color: transparent; background: var(--bg); border-radius: 12px; }
+[data-theme="cards"] .viewer { gap: 4px; padding: 12px; grid-template-columns: var(--navw, clamp(220px, 24%, 400px)) 6px minmax(0, 1fr); }
+[data-theme="cards"] .viewer > .splitter { background: transparent; border-radius: 3px; }
+[data-theme="cards"] .viewer > .splitter:hover { background: var(--soft); }
+[data-theme="cards"] .nav-pane, [data-theme="cards"] .gi, [data-theme="cards"] .content, [data-theme="cards"] .cat-list, [data-theme="cards"] .panel {
+  border: 0; border-radius: 18px; box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 7%, transparent); }
+[data-theme="cards"] .nav-pane { overflow: hidden; }
+[data-theme="cards"] .nav-scroll { font-family: var(--font-ui); font-size: 14px; }
+[data-theme="cards"] .group { border: 0; color: var(--muted); font-weight: 700; padding-top: 12px; }
+[data-theme="cards"] .trow { border-radius: 10px; margin: 1px 8px; }
+[data-theme="cards"] .trow.sel { background: color-mix(in srgb, var(--acc) 18%, var(--panel)); color: var(--ink); }
+[data-theme="cards"] .trow input[type=checkbox] { order: 9; appearance: none; width: 30px; height: 18px; border-radius: 999px; background: var(--soft); position: relative; flex: none; cursor: pointer; transition: background .15s; }
+[data-theme="cards"] .trow input[type=checkbox]::before { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--panel); transition: left .15s; box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 30%, transparent); }
+[data-theme="cards"] .trow input[type=checkbox]:checked { background: var(--acc); }
+[data-theme="cards"] .trow input[type=checkbox]:checked::before { left: 14px; }
+[data-theme="cards"] .main-pane { gap: 12px; }
+[data-theme="cards"] .gi { border-bottom: 0; }
+[data-theme="cards"] .gi-cols { gap: 12px; }
+[data-theme="cards"] .gi-col { background: var(--bg); border-radius: 14px; padding: 12px 14px; }
+[data-theme="cards"] .gi-col h3 { border: 0; color: var(--muted); }
+[data-theme="cards"] .lead i { display: none; }
+[data-theme="cards"] .lead { justify-content: space-between; }
+[data-theme="cards"] .lead .v { font-family: var(--font-ui); font-weight: 700; font-size: 13px; }
+[data-theme="cards"] .tabs { background: transparent; border: 0; gap: 6px; padding: 0; }
+[data-theme="cards"] .tab { border-radius: 999px; background: var(--panel); padding: 6px 14px; }
+[data-theme="cards"] .tab.on { background: var(--ink); color: var(--panel); box-shadow: none; }
+[data-theme="cards"] .tab.on .x { color: inherit; }
+[data-theme="cards"] .toolbar { border-radius: 18px 18px 0 0; border: 0; margin-bottom: -12px; position: relative; z-index: 1; }
+[data-theme="cards"] .content { border-radius: 0 0 18px 18px; overflow: hidden; }
+[data-theme="cards"] .tv-row .n { border-right: 0; }
+[data-theme="cards"] .tv-row.hl { border-radius: 8px; }

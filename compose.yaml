@@ -1,0 +1,18 @@
+# LAN only: never expose this port to the internet. cpinfo files are customer data.
+services:
+  cpinfo-viewer:
+    build: .
+    image: cpinfo-viewer:local
+    restart: unless-stopped
+    ports:
+      - "8460:8460"
+    volumes:
+      - ./data:/data
+      # The shared global profile, editable in the browser: saves land in the repo so they can be committed
+      - ./cpinfo_viewer/global_profile:/global
+      # Optional: Check Point's DiagnosticsView XMLs as the built-in profile (private repo only)
+      # - ./defaults/checkpoint:/defaults:ro
+    environment:
+      CPV_DATA_DIR: /data
+      CPV_GLOBAL_DIR: /global
+      # CPV_DEFAULTS_DIR: /defaults

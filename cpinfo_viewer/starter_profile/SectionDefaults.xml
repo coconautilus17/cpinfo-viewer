@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<sections>
+  <section name="(?i)\.(sqlite|db)\.UUE$" dataViewer="Sqlite Viewer" regex="true"/>
+</sections>

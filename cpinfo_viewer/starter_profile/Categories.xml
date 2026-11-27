@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cpinfo-viewer starter profile (original work, MIT). Section names follow cpinfo output. -->
+<categories>
+  <Performance>
+    <section name="top -b -n 5 -H"/>
+    <section name="ps auxww"/>
+    <section name="vmstat 1 10"/>
+    <section name="Additional Cpu Information (cpuinfo)"/>
+    <section name="fw ctl multik stat"/>
+    <section name="^fwaccel stats" regex="true"/>
+  </Performance>
+  <Memory>
+    <section name="Free Memory Information - free -k -t"/>
+    <section name="Additional Memory Information (meminfo)"/>
+    <section name="Slab Information (slabinfo)"/>
+    <section name="df -k"/>
+  </Memory>
+  <Networking>
+    <section name="IP Interfaces"/>
+    <section name="Netstat Information"/>
+    <section name="netstat -nap"/>
+    <section name="netstat -rnv"/>
+    <section name="ip neighbor"/>
+    <section name="^(ethtool|ifconfig)" regex="true"/>
+  </Networking>
+  <Upgrade>
+    <section name="DLL/EXEC/Kernel/Hotfix versions"/>
+    <section name="Hotfix versions"/>
+    <section name="upgrade_log\.txt$" regex="true"/>
+    <section name="^/opt/CPInstLog/" regex="true"/>
+  </Upgrade>
+  <Management_Server auto_keywords="cpm,fwm,solr,postgres,api status" auto_content="false" auto_min_hits="3">
+    <section name="CPWD (Watch Dog) information"/>
+  </Management_Server>
+  <Health>
+    <section name="uptime"/>
+    <section name="df -k"/>
+    <section name="top -b -n 5 -H"/>
+    <section name="/bin/dmesg"/>
+    <section name="^/var/log/messages" regex="true"/>
+    <section name="Core Dumps"/>
+    <section name="User Mode Core Dumps"/>
+  </Health>
+  <VPN auto_keywords="vpn,ike,ikev2,vpnd,tunnel,tunnels" auto_content="false" auto_min_hits="3"/>
+</categories>

@@ -1,0 +1,203 @@
+"""CPView history database (DiagnosticsView "CPView DB Viewer" equivalent).
+
+The DB is SQLite: one table per counter group, sampled rows keyed by an epoch-second `Timestamp`;
+enum columns are declared `REFERENCES cpview_ref_table(seq)` and hold codes resolved through that table.
+Table and column names from requests are only ever used after matching the DB's own schema.
+"""
+from __future__ import annotations
+
+import gzip
+import re
+import shutil
+import sqlite3
+import threading
+from functools import lru_cache
+from pathlib import Path
+
+from .rules.model import CpvCategory
+
+SQLITE_MAGIC = b"SQLite format 3\x00"
+DEFAULT_POINTS = 2000
+_REF = re.compile(r"references\s+cpview_ref_table", re.I)
+_lock = threading.Lock()
+
+
+def is_cpview_name(name: str) -> bool:
+    n = name.lower()
+    return "cpview" in n and (n.endswith(".dat") or n.endswith(".dat.gz") or n.endswith(".db") or n.endswith(".db.gz"))
+
+
+def prepare(src: Path, cache_dir: Path) -> Path:
+    """Return a plain SQLite copy of a CPView DB (.dat or .dat.gz), decompressed once into cache_dir."""
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    out = cache_dir / (src.name.removesuffix(".gz") + ".sqlite")
+    with _lock:
+        if not out.exists():
+            tmp = out.with_suffix(".tmp")
+            with open(src, "rb") as f:
+                head = f.read(2)
+            opener = gzip.open if head == b"\x1f\x8b" else open
+            with opener(src, "rb") as fi, open(tmp, "wb") as fo:
+                shutil.copyfileobj(fi, fo, 1 << 20)
+            with open(tmp, "rb") as f:
+                if f.read(16) != SQLITE_MAGIC:
+                    tmp.unlink()
+                    raise ValueError(f"{src.name} is not a CPView history database.")
+            tmp.replace(out)
+    return out
+
+
+def _connect(db: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True, check_same_thread=False)
+    con.execute("pragma query_only=1")
+    return con
+
+
+@lru_cache(maxsize=32)
+def _schema_cached(db: str, mtime: float) -> dict:
+    con = _connect(Path(db))
+    try:
+        tables: dict[str, dict] = {}
+        for name, sql in con.execute("select name, sql from sqlite_master where type='table'"):
+            if name in ("cpview_ref_table", "VALID") or not sql:
+                continue
+            cols = []
+            for cid, cname, ctype, *_ in con.execute(f'pragma table_info("{name}")'):
+                cols.append({"name": cname, "type": (ctype or "").upper()})
+            if not any(c["name"] == "Timestamp" for c in cols):
+                continue
+            enum_cols = set()
+            body = sql[sql.index("(") + 1:]
+            for part in body.split(","):
+                w = part.strip().split()
+                if w and _REF.search(part):
+                    enum_cols.add(w[0])
+            if con.execute(f'select 1 from "{name}" limit 1').fetchone() is None:
+                continue
+            rows = con.execute(f'select count(*) from "{name}"').fetchone()[0]
+            tables[name] = {"name": name, "rows": rows, "columns": [
+                {"name": c["name"], "type": c["type"], "enum": c["name"] in enum_cols} for c in cols if c["name"] != "Timestamp"]}
+        ref = dict(con.execute("select seq, val from cpview_ref_table")) if con.execute(
+            "select 1 from sqlite_master where name='cpview_ref_table'").fetchone() else {}
+        try:
+            lo, hi, n = con.execute("select min(Timestamp), max(Timestamp), count(*) from VALID").fetchone()
+        except sqlite3.Error:
+            lo = hi = None
+            n = 0
+        return {"tables": dict(sorted(tables.items())), "ref": ref, "range": [lo, hi], "samples": n}
+    finally:
+        con.close()
+
+
+def _schema(db: Path) -> dict:
+    return _schema_cached(str(db), db.stat().st_mtime)
+
+
+def schema(db: Path) -> dict:
+    s = _schema(db)
+    return {"tables": list(s["tables"].values()), "range": s["range"], "samples": s["samples"]}
+
+
+def _col(table: dict, name: str | None) -> dict | None:
+    if name is None:
+        return None
+    if name == "Timestamp":
+        return {"name": "Timestamp", "type": "INTEGER", "enum": False}
+    for c in table["columns"]:
+        if c["name"] == name:
+            return c
+    raise KeyError(f"No column {name!r} in {table['name']}")
+
+
+def series(db: Path, table: str, y: str, x: str = "Timestamp", identifier: str | None = None,
+           start: int | None = None, end: int | None = None, points: int = DEFAULT_POINTS) -> dict:
+    s = _schema(db)
+    t = s["tables"].get(table)
+    if t is None:
+        raise KeyError(f"No table {table!r} in this CPView database")
+    ycol, xcol, icol = _col(t, y), _col(t, x), _col(t, identifier)
+    ref = s["ref"]
+    text = ycol["enum"] or ycol["type"] == "TEXT"
+    q = lambda n: '"' + n + '"'  # noqa: E731 - names are validated against the schema above
+    where = [f"{q(xcol['name'])} is not null", f"{q(ycol['name'])} is not null"]
+    args: list = []
+    if start is not None:
+        where.append(f"{q(xcol['name'])} >= ?"); args.append(int(start))
+    if end is not None:
+        where.append(f"{q(xcol['name'])} <= ?"); args.append(int(end))
+    if text:
+        where.append(f"{q(ycol['name'])} != ''")
+    W = " and ".join(where)
+    idsel = q(icol["name"]) if icol else "0"
+    con = _connect(db)
+    try:
+        n = con.execute(f'select count(*) from "{table}" where {W}', args).fetchone()[0]
+        downsampled = False
+        if not text and n > 2 * points * max(1, _distinct(con, table, icol, W, args)):
+            lo, hi = con.execute(f'select min({q(xcol["name"])}), max({q(xcol["name"])}) from "{table}" where {W}', args).fetchone()
+            width = max(1, (hi - lo) // points + 1)
+            rows = con.execute(
+                f'select {idsel}, ({q(xcol["name"])} - ?) / ? as b, min({q(xcol["name"])}), max({q(xcol["name"])}), '
+                f'min({q(ycol["name"])}), max({q(ycol["name"])}) from "{table}" where {W} group by 1, 2 order by 1, 2',
+                [lo, width, *args]).fetchall()
+            grouped: dict = {}
+            for ident, _b, t0, t1, vmin, vmax in rows:
+                pts = grouped.setdefault(ident, [])
+                pts.append([t0, vmin])
+                if t1 != t0 or vmax != vmin:
+                    pts.append([t1, vmax])
+            downsampled = True
+        else:
+            grouped = {}
+            for ident, tv, v in con.execute(
+                    f'select {idsel}, {q(xcol["name"])}, {q(ycol["name"])} from "{table}" where {W} '
+                    f'order by {(idsel + ", ") if icol else ""}{q(xcol["name"])}', args):
+                grouped.setdefault(ident, []).append([tv, v])
+    finally:
+        con.close()
+    out = []
+    for ident, pts in grouped.items():
+        label = ref.get(ident, ident) if icol and icol["enum"] else ident
+        if text:
+            vals = [[tv, ref.get(v, v) if ycol["enum"] else v] for tv, v in pts]
+            dedup = []
+            for p in vals:   # keep changes only (and every point of a custom x axis, deduplicated)
+                if not dedup or (x == "Timestamp" and p[1] != dedup[-1][1]) or (x != "Timestamp" and p != dedup[-1]):
+                    dedup.append(p)
+            pts = dedup
+        out.append({"id": "" if not icol else str(label), "points": pts})
+    out.sort(key=lambda s_: _natural(s_["id"]))
+    return {"table": table, "y": y, "x": x, "identifier": identifier, "kind": "text" if text else "number",
+            "downsampled": downsampled, "series": out}
+
+
+def _distinct(con, table, icol, W, args) -> int:
+    if not icol:
+        return 1
+    return con.execute(f'select count(distinct "{icol["name"]}") from "{table}" where {W}', args).fetchone()[0] or 1
+
+
+def _natural(s: str):
+    return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", s)]
+
+
+def presets(db: Path, cats: list[CpvCategory]) -> list[dict]:
+    """Categories with, per series name, the first alternative whose table and columns exist."""
+    s = _schema(db)
+    out = []
+    for c in cats:
+        chosen: dict[str, dict] = {}
+        for ser in c.series:
+            if ser.name in chosen:
+                continue
+            t = s["tables"].get(ser.table)
+            ok = t is not None and all(
+                n is None or n == "Timestamp" or any(col["name"] == n for col in t["columns"])
+                for n in (ser.axis_x, ser.axis_y, ser.identifier))
+            if ok:
+                chosen[ser.name] = {"name": ser.name, "table": ser.table, "axis_x": ser.axis_x, "axis_y": ser.axis_y,
+                                    "identifier": ser.identifier, "type": ser.type,
+                                    "color": list(ser.color) if ser.color else None, "available": True}
+        if chosen:
+            out.append({"name": c.name, "series": list(chosen.values())})
+    return out

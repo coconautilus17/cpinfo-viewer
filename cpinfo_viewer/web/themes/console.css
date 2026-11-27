@@ -1,0 +1,44 @@
+/* Console: a text UI. Monospace everywhere, double-line frames with [ titles ], [x] boxes, function-key bar. */
+[data-theme="console"] { --font-ui: "JetBrains Mono", ui-monospace, monospace; --font-mono: "JetBrains Mono", ui-monospace, monospace; --radius: 0; --row: 20px; }
+[data-theme="console"] body { font-size: 13px; }
+[data-theme="console"] .top { background: var(--ink); color: var(--bg); border: 0; height: 30px; font-size: 12.5px; }
+[data-theme="console"] .glyph { display: none; }
+[data-theme="console"] .brand::before { content: "> "; color: var(--acc); }
+[data-theme="console"] .nav a { color: color-mix(in srgb, var(--bg) 65%, var(--ink)); padding: 6px 4px; }
+[data-theme="console"] .nav a.on { color: var(--bg); box-shadow: none; }
+[data-theme="console"] .nav a.on::before { content: "["; } [data-theme="console"] .nav a.on::after { content: "]"; }
+[data-theme="console"] .top .entry-label, [data-theme="console"] .top label.muted { color: color-mix(in srgb, var(--bg) 65%, var(--ink)); }
+[data-theme="console"] .top select, [data-theme="console"] .top .btn { background: var(--ink); color: var(--bg); border: 1px solid color-mix(in srgb, var(--bg) 40%, var(--ink)); min-height: 22px; }
+[data-theme="console"] .btn { border: 0; background: none; padding: 0 4px; }
+[data-theme="console"] .btn::before { content: "["; } [data-theme="console"] .btn::after { content: "]"; }
+[data-theme="console"] .btn.on, [data-theme="console"] .btn.primary { background: var(--sel); color: var(--sel-ink); }
+[data-theme="console"] .field { border: 0; border-bottom: 1px dashed var(--rule); background: transparent; }
+[data-theme="console"] #fkeys { display: grid; grid-template-columns: repeat(8, minmax(0, 1fr)); border-top: 1px solid var(--rule); font-size: 11.5px; height: 24px; align-items: center; }
+[data-theme="console"] #fkeys span { white-space: nowrap; overflow: hidden; padding: 0 6px; }
+[data-theme="console"] #fkeys b { color: var(--acc); margin-right: 4px; }
+[data-theme="console"] .viewer { gap: 2px; padding: 14px 10px 8px; grid-template-columns: var(--navw, clamp(240px, 26%, 440px)) 6px minmax(0, 1fr); }
+[data-theme="console"] .viewer > .splitter { background: transparent; }
+[data-theme="console"] .viewer > .splitter:hover { background: var(--soft); }
+[data-theme="console"] .nav-pane, [data-theme="console"] .gi, [data-theme="console"] .content { border: 3px double var(--rule); position: relative; overflow: visible; }
+[data-theme="console"] .nav-pane::before, [data-theme="console"] .gi::before { position: absolute; top: -11px; left: 12px; background: var(--panel); padding: 0 6px; font-weight: 700; line-height: 1.4; }
+[data-theme="console"] .nav-pane::before { content: "[ Navigator ]"; }
+[data-theme="console"] .gi::before { content: "[ General Info ]"; }
+[data-theme="console"] .nav-pane { overflow: visible; }
+[data-theme="console"] .nav-scroll { overflow: auto; }
+[data-theme="console"] .nav-search { padding-top: 14px; }
+[data-theme="console"] .main-pane { gap: 14px; }
+[data-theme="console"] .gi { padding-top: 14px; }
+[data-theme="console"] .gi-host { font-size: 18px; }
+[data-theme="console"] .gi-col h3 { border: 0; }
+[data-theme="console"] .group { border-bottom: 0; text-transform: lowercase; }
+[data-theme="console"] .group { border-bottom: 1px dashed var(--rule); }
+[data-theme="console"] .group::before { content: "── "; white-space: pre; }
+[data-theme="console"] .group > span { margin-left: auto; padding-left: 10px; }
+[data-theme="console"] .trow input[type=checkbox] { appearance: none; width: auto; height: auto; margin: 0; cursor: pointer; }
+[data-theme="console"] .trow input[type=checkbox]::before { content: "[ ]"; font: 12.5px var(--font-mono); }
+[data-theme="console"] .trow input[type=checkbox]:checked::before { content: "[x]"; font-weight: 700; }
+[data-theme="console"] .tabs { background: var(--panel); border: 3px double var(--rule); border-bottom: 0; padding: 0 8px; margin-bottom: -14px; }
+[data-theme="console"] .tab.on { background: var(--sel); color: var(--sel-ink); box-shadow: none; }
+[data-theme="console"] .toolbar { border-inline: 3px double var(--rule); }
+[data-theme="console"] .tv-row .n { border-right: 0; }
+[data-theme="console"] .tv-row.hl { background: var(--acc); color: var(--acc-ink); }

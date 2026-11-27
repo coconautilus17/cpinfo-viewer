@@ -1,0 +1,20 @@
+[Unit]
+Description=cpinfo-viewer (browser viewer for Check Point cpinfo files)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=cpinfo
+Group=cpinfo
+EnvironmentFile=/etc/cpinfo-viewer.env
+ExecStart=/opt/cpinfo-viewer/venv/bin/cpinfo-viewer serve
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/srv/cpinfo-viewer
+
+[Install]
+WantedBy=multi-user.target

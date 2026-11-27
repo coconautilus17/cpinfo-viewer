@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en" data-scheme="paper" data-mode="day" data-theme="panes">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cpinfo-viewer</title>
+<link rel="stylesheet" href="/fonts/fonts.css">
+<link rel="stylesheet" href="/app.css">
+<link id="theme-css" rel="stylesheet" href="/themes/panes.css">
+<script>
+  // apply saved look before first paint
+  try {
+    let p = {};
+    try { p = JSON.parse(localStorage.getItem('cpv.prefs') || '{}'); } catch (e) {}
+    const q = new URLSearchParams(location.search);   // ?theme=&scheme=&mode= overrides (and remembers)
+    for (const k of ['theme', 'scheme', 'mode']) if (q.get(k)) p[k] = q.get(k);
+    if (p.theme === 'original') p.theme = 'studio';     // renamed
+    if (p.scheme === 'original') p.scheme = 'cobalt';   // renamed
+    if (p.theme && !['panes', 'studio', 'cards', 'workbench', 'report', 'console', 'columns'].includes(p.theme)) delete p.theme;
+    try { localStorage.setItem('cpv.prefs', JSON.stringify(p)); } catch (e) {}
+    const r = document.documentElement;
+    if (p.scheme) r.dataset.scheme = p.scheme;
+    if (p.mode) r.dataset.mode = p.mode;
+    if (p.theme) { r.dataset.theme = p.theme; document.getElementById('theme-css')?.setAttribute('href', '/themes/' + p.theme + '.css'); }
+  } catch (e) {}
+</script>
+
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="#/library"><span class="glyph" aria-hidden="true"></span>cpinfo-viewer</a>
+  <nav class="nav"><a href="#/library" data-nav="library">Library</a><a href="#/viewer" data-nav="viewer">Viewer</a><a href="#/categories" data-nav="categories">Categories</a></nav>
+  <span class="spacer"></span>
+  <span class="entry-label" id="entry-label"></span>
+  <label class="muted" for="pref-profile">Profile</label><select id="pref-profile" class="field"></select>
+  <label class="muted" for="pref-theme">Theme</label><select id="pref-theme" class="field"></select>
+  <label class="muted" for="pref-scheme">Colours</label><select id="pref-scheme" class="field"></select>
+  <button id="pref-mode" class="btn" type="button">Day</button>
+  <button id="share-btn" class="btn primary hidden" type="button">Share view</button>
+</header>
+<nav id="activity" aria-label="Sections">
+  <a href="#/library" title="Library">Lib</a><a href="#/viewer" title="Viewer">View</a><a href="#/categories" title="Categories">Cat</a>
+</nav>
+<div id="app"></div>
+<footer id="statusbar" aria-live="polite"></footer>
+<footer id="fkeys" aria-label="Keyboard shortcuts">
+  <span><b>/</b> Search</span><span><b>Ctrl+F</b> Find</span><span><b>Enter</b> Next</span><span><b>Shift+Enter</b> Prev</span>
+  <span><b>Alt+←→</b> Tabs</span><span><b>Mid-click</b> Close tab</span><span><b>Click #</b> Highlight</span><span><b>Esc</b> Clear</span>
+</footer>
+<script type="module" src="/js/app.js"></script>
+</body>
+</html>

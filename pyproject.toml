@@ -1,0 +1,28 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "cpinfo-viewer"
+version = "0.1.0"
+description = "Browser-based viewer and library for Check Point cpinfo diagnostic files"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = ["fastapi>=0.110", "uvicorn[standard]>=0.27"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8", "httpx>=0.27"]
+
+[project.scripts]
+cpinfo-viewer = "cpinfo_viewer.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["cpinfo_viewer*"]
+
+[tool.setuptools.package-data]
+cpinfo_viewer = ["web/**/*", "starter_profile/*.xml", "global_profile/*.xml", "global_profile/README.md"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]

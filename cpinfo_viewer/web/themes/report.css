@@ -1,0 +1,27 @@
+/* Report: the cpinfo as a document. Contents on the left, a paper page with General Info as its cover. */
+[data-theme="report"] { --font-ui: "Libre Franklin", system-ui, sans-serif; --font-mono: "IBM Plex Mono", ui-monospace, monospace; --font-head: "Newsreader", Georgia, serif; --radius: 0; }
+[data-theme="report"] .top { border-bottom: 2px solid var(--rule); background: var(--bg); }
+[data-theme="report"] .brand { font: 600 20px var(--font-head); }
+[data-theme="report"] .glyph { display: none; }
+[data-theme="report"] .nav a.on { box-shadow: none; text-decoration: underline; text-decoration-color: var(--acc); text-decoration-thickness: 2px; text-underline-offset: 6px; }
+[data-theme="report"] .btn { border-width: 0 0 1px; background: none; }
+[data-theme="report"] .btn.primary, [data-theme="report"] .btn.on { background: none; color: var(--acc); border-color: var(--acc); font-weight: 600; }
+[data-theme="report"] .viewer { background: var(--bg); }
+[data-theme="report"] .splitter { background: var(--bg); }
+[data-theme="report"] .nav-pane { background: var(--bg); border-right: 0; }
+[data-theme="report"] .nav-scroll { font: 13.5px var(--font-ui); }
+[data-theme="report"] .group { font: 600 16px var(--font-head); border-bottom: 1px solid var(--rule); padding-top: 14px; }
+[data-theme="report"] .trow.sel { background: none; color: var(--ink); font-weight: 600; box-shadow: inset 3px 0 var(--acc); }
+[data-theme="report"] .main-pane { padding: 18px 26px 0 8px; }
+[data-theme="report"] .main-pane > * { width: 100%; max-width: 1060px; margin-inline: auto; background: var(--panel); box-shadow: 0 0 0 1px var(--soft); }
+[data-theme="report"] .gi { padding: 30px 46px 18px; border-bottom: 2px solid var(--rule); }
+[data-theme="report"] .gi-host { font: 600 40px/1.02 var(--font-head); }
+[data-theme="report"] .gi-col h3 { font: 600 15px var(--font-head); border-bottom: 0; }
+[data-theme="report"] .tabs { background: var(--panel); border-bottom: 0; padding: 10px 46px 0; gap: 16px; }
+[data-theme="report"] .tab { padding: 4px 0; }
+[data-theme="report"] .tab.on { box-shadow: inset 0 -2px 0 var(--acc); }
+[data-theme="report"] .toolbar { padding: 6px 46px; border-bottom: 0; }
+[data-theme="report"] .content { flex: 1; }
+[data-theme="report"] .tv { padding-left: 34px; }
+[data-theme="report"] .tv-row .n { border-right: 0; color: var(--muted); }
+[data-theme="report"] .tv-inner { border-left: 3px solid var(--rule); }

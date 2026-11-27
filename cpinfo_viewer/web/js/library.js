@@ -1,0 +1,258 @@
+// Library page. The data and every action (open, download, edit, re-index, delete, extras, upload, find) are
+// shared; each theme lays them out its own way (LAYOUTS). Functions are identical in every theme.
+import { api } from './api.js';
+import { h, clear, debounce, fmtBytes, fmtDate, toast, dialog, prefs } from './util.js';
+
+let timer = null;
+let onTheme = null;
+const S = { query: '', sel: null, caseSel: '*' };   // selection survives the 1.5 s refreshes while indexing
+
+export function destroy() {
+  clearInterval(timer); timer = null;
+  if (onTheme) window.removeEventListener('cpv-theme', onTheme);
+  onTheme = null;
+}
+
+const NO_CASE = '(no case number)';
+
+// ---------- shared data ----------
+function model(e) {
+  const f = e.facts || {};
+  const status = e.status === 'indexing' ? `indexing ${Math.round((e.progress || 0) * 100)}%`
+    : (e.status === 'ready' && e.search_status === 'building') ? `ready, search ${Math.round((e.search_progress || 0) * 100)}%`
+      : (e.status === 'ready' && e.search_status === 'failed') ? 'ready, no search index' : e.status;
+  return {
+    e, id: e.id, title: e.nickname || e.filename, named: !!e.nickname, file: e.filename, note: e.note || '',
+    caseNo: e.case_number || '', host: f.Hostname || '', type: f.Type || '', version: f.Version || '',
+    collected: f.Date || '', uploaded: fmtDate(e.uploaded_at), size: fmtBytes(e.size_bytes), status,
+    statusClass: e.status, error: e.error || '', extras: e.extras || [], ready: e.status === 'ready',
+  };
+}
+
+export function render(root, ctx) {
+  destroy();
+  let entries = [];
+  const usage = h('span', { class: 'muted mono lib-usage', style: { fontSize: '12px' } });
+
+  // ---------- upload (one set of controls, placed by each layout) ----------
+  const nick = h('input', { class: 'field', placeholder: 'Nickname', 'aria-label': 'Nickname' });
+  const caseNo = h('input', { class: 'field', placeholder: 'Case #', 'aria-label': 'Case number' });
+  const fileInput = h('input', { type: 'file', class: 'hidden', accept: '.info,.cpinfo,.gz,.tgz,.tar', multiple: true });
+  const progress = h('div', { class: 'row hidden lib-progress' });
+  const choose = h('button', { class: 'btn primary', type: 'button', onclick: () => fileInput.click() }, 'Choose file');
+  fileInput.onchange = () => { uploadFiles([...fileInput.files]); fileInput.value = ''; };
+  const dropTarget = (el) => {
+    el.ondragover = (e) => { e.preventDefault(); el.classList.add('over'); };
+    el.ondragleave = () => el.classList.remove('over');
+    el.ondrop = (e) => { e.preventDefault(); el.classList.remove('over'); uploadFiles([...e.dataTransfer.files]); };
+    return el;
+  };
+  const dropZone = (cls, ...kids) => {
+    const d = dropTarget(h('div', { class: cls, tabindex: '0', role: 'button', 'aria-label': 'Drop a cpinfo here or choose a file' }, ...kids));
+    d.onclick = (e) => { if (!e.target.closest('input, button, a')) fileInput.click(); };
+    d.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === d) { e.preventDefault(); fileInput.click(); } };
+    return d;
+  };
+  const dropText = () => [h('b', {}, 'Drop a cpinfo here'), ' or click to choose a file ',
+    h('span', { class: 'mono muted', style: { fontSize: '12px' } }, '.info .cpinfo .info.gz .info.tar.gz'),
+    h('div', { class: 'muted', style: { fontSize: '13px', marginTop: '3px' } }, "Files copied into the server's inbox/ folder are imported automatically.")];
+
+  async function uploadFiles(files) {
+    for (const f of files) {
+      const bar = h('i');
+      const label = h('span', { class: 'mono', style: { fontSize: '12px' } }, `${f.name}: uploading`);
+      clear(progress).append(label, h('div', { class: 'progress' }, bar));
+      progress.classList.remove('hidden');
+      try {
+        await api.upload(f, { nickname: nick.value, case_number: caseNo.value }, (p) => { bar.style.width = (p * 100).toFixed(0) + '%'; });
+        label.textContent = `${f.name}: uploaded, indexing`;
+        nick.value = ''; caseNo.value = '';
+      } catch (e) { label.textContent = `${f.name}: ${e.message}`; }
+      await refresh();
+    }
+    setTimeout(() => progress.classList.add('hidden'), 3000);
+  }
+
+  const search = h('input', { class: 'field lib-search', placeholder: 'Find by nickname, case #, host, version, notes', 'aria-label': 'Search the library', value: S.query });
+  search.oninput = debounce(() => { S.query = search.value; refresh(); }, 250);
+
+  // ---------- shared actions ----------
+  const stop = (fn) => (ev) => { ev.stopPropagation(); fn(); };
+  const open = (m) => { if (!m.ready) return; prefs.set({ lastEntry: m.id }); location.hash = '#/entry/' + m.id; };
+  const actions = (m, withOpen = false) => [
+    withOpen && m.ready ? h('button', { class: 'btn small primary', type: 'button', onclick: stop(() => open(m)) }, 'Open') : null,
+    h('a', { class: 'btn small', href: api.originalUrl(m.id), download: '', onclick: (ev) => ev.stopPropagation() }, 'Download'),
+    h('button', { class: 'btn small', type: 'button', onclick: stop(() => edit(m.e)) }, 'Edit'),
+    m.statusClass === 'failed' ? h('button', { class: 'btn small', type: 'button', onclick: stop(async () => { await api.reindex(m.id); refresh(); }) }, 'Re-index') : null,
+    h('button', { class: 'btn small', type: 'button', onclick: stop(() => remove(m.e)) }, 'Delete'),
+  ].filter(Boolean);
+  const extras = (m) => (m.extras.length ? h('div', { class: 'lib-extras' }, 'Extras: ',
+    m.extras.map((x) => h('a', { href: api.extraUrl(m.id, x), download: '', onclick: (ev) => ev.stopPropagation() }, x))) : null);
+  const statusEl = (m) => h('span', { class: 'status ' + m.statusClass, title: m.error }, m.status);
+  const errorEl = (m) => (m.error ? h('div', { class: 'muted lib-error' }, m.error) : null);
+  const facts = (m) => [['Case #', m.caseNo], ['Host', m.host], ['Type', m.type], ['Version', m.version], ['Collected', m.collected],
+    ['Uploaded', m.uploaded], ['Size', m.size], ['File', m.file]];
+  const factList = (m) => h('dl', { class: 'lib-facts' }, facts(m).flatMap(([k, v]) => [h('dt', {}, k), h('dd', { class: 'mono' }, v || '-')]));
+  const empty = () => h('div', { class: 'empty' }, S.query ? 'Nothing matches that search.' : 'No cpinfos yet. Drop one above to start.');
+  const byCase = (ms) => {
+    const groups = new Map();
+    for (const m of ms) { const k = m.caseNo || NO_CASE; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(m); }
+    const keys = [...groups.keys()].sort((a, b) => (a === NO_CASE) - (b === NO_CASE) || a.localeCompare(b));
+    return { groups, keys };
+  };
+
+  // ---------- layouts ----------
+  const LAYOUTS = {
+    // Panes: one dense, fluid table
+    table(box, ms) {
+      box.append(h('div', { class: 'row between lib-head' }, h('h1', {}, 'Library'), h('div', { class: 'row' }, usage, search)),
+        h('div', { class: 'panel' }, h('div', { class: 'row lib-upload' }, dropZone('drop', ...dropText()), nick, caseNo, choose), progress));
+      if (!ms.length) { box.append(h('div', { class: 'panel' }, empty())); return; }
+      box.append(h('div', { class: 'panel scroll' }, h('table', { class: 'grid lib-table' },
+        h('thead', {}, h('tr', {}, ['Nickname', 'Case #', 'Host', 'Type', 'Version', 'Collected', 'Uploaded', 'Size', 'Status', ''].map((t) => h('th', {}, t)))),
+        h('tbody', {}, ms.map((m) => h('tr', { class: m.ready ? 'click' : '', onclick: () => open(m) },
+          h('td', { class: 'lib-title' }, m.named ? m.title : h('span', { class: 'muted' }, m.title), m.note ? h('div', { class: 'muted lib-note' }, m.note) : null, extras(m)),
+          h('td', { class: 'mono nowrap' }, m.caseNo), h('td', { class: 'mono' }, m.host), h('td', {}, m.type), h('td', { class: 'nowrap' }, m.version),
+          h('td', { class: 'mono small' }, m.collected), h('td', { class: 'mono small nowrap' }, m.uploaded), h('td', { class: 'mono small nowrap', style: { textAlign: 'right' } }, m.size),
+          h('td', {}, statusEl(m), errorEl(m)), h('td', { class: 'lib-actions' }, actions(m))))))));
+    },
+    // Studio: an app home screen; big drop zone, then the recent cpinfos as rich rows
+    recent(box, ms) {
+      box.append(h('h1', {}, 'Library'),
+        dropZone('lib-hero', h('div', { class: 'lib-hero-text' }, ...dropText()), h('div', { class: 'row lib-hero-form' }, nick, caseNo, choose)), progress,
+        h('div', { class: 'row between lib-head' }, h('h2', {}, 'Recent'), h('div', { class: 'row' }, usage, search)));
+      if (!ms.length) { box.append(empty()); return; }
+      box.append(h('div', { class: 'lib-recent' }, ms.map((m) => h('div', { class: 'lib-item' + (m.ready ? ' click' : ''), onclick: () => open(m) },
+        h('div', { class: 'lib-mark ' + m.statusClass }, (m.host || m.title).slice(0, 2).toUpperCase()),
+        h('div', { class: 'lib-main' }, h('div', { class: 'lib-name' }, m.title),
+          h('div', { class: 'muted lib-meta' }, [m.caseNo, m.host, [m.type, m.version].filter(Boolean).join(' '), m.collected && 'collected ' + m.collected].filter(Boolean).join('  ·  ')),
+          m.note ? h('div', { class: 'muted lib-note' }, m.note) : null, extras(m), errorEl(m)),
+        h('div', { class: 'lib-side' }, h('div', { class: 'row' }, statusEl(m), h('span', { class: 'mono muted small' }, m.size)),
+          h('div', { class: 'muted small' }, 'uploaded ' + m.uploaded), h('div', { class: 'row lib-actions' }, actions(m)))))));
+    },
+    // Cards: every cpinfo is a card; the first card adds a new one
+    cards(box, ms) {
+      box.append(h('div', { class: 'row between lib-head' }, h('h1', {}, 'Library'), h('div', { class: 'row' }, usage, search)), progress);
+      const add = dropZone('lib-card lib-add', h('div', { class: 'lib-add-plus' }, '+'), ...dropText(), h('div', { class: 'lib-add-form' }, nick, caseNo, choose));
+      box.append(h('div', { class: 'lib-cards' }, add, ms.map((m) => h('div', { class: 'lib-card' + (m.ready ? ' click' : ''), onclick: () => open(m) },
+        h('div', { class: 'row between' }, statusEl(m), h('span', { class: 'mono muted small' }, m.size)),
+        h('div', { class: 'lib-card-host' }, m.host || m.file),
+        h('div', { class: 'lib-name' }, m.title),
+        h('div', { class: 'lib-chips' }, [m.version, m.type, m.caseNo && 'case ' + m.caseNo].filter(Boolean).map((x) => h('span', { class: 'chip' }, x))),
+        h('div', { class: 'muted small' }, [m.collected && 'collected ' + m.collected, 'uploaded ' + m.uploaded].filter(Boolean).join(', ')),
+        m.note ? h('div', { class: 'muted lib-note' }, m.note) : null, extras(m), errorEl(m),
+        h('div', { class: 'row lib-actions' }, actions(m))))));
+      if (!ms.length) box.append(empty());
+    },
+    // Workbench: a dense list beside a detail pane for the selected cpinfo
+    split(box, ms) {
+      const sel = ms.find((m) => m.id === S.sel) || ms[0];
+      box.append(h('div', { class: 'lib-split' },
+        dropTarget(h('div', { class: 'lib-split-list' },
+          h('div', { class: 'lib-split-bar' }, search, h('div', { class: 'row' }, nick, caseNo, choose), progress,
+            h('div', { class: 'muted small' }, 'Drop cpinfo files anywhere on this list. ', usage)),
+          ms.length ? h('div', {}, ms.map((m) => h('div', { class: 'lib-line' + (sel && m.id === sel.id ? ' sel' : ''), onclick: () => { S.sel = m.id; draw(); }, ondblclick: () => open(m) },
+            h('span', { class: 'lib-name' }, m.title), h('span', { class: 'mono small' }, m.host), h('span', { class: 'small' }, m.version), statusEl(m)))) : empty())),
+        h('div', { class: 'lib-split-detail' }, sel ? [
+          h('div', { class: 'row between' }, h('h1', {}, sel.title), statusEl(sel)),
+          sel.note ? h('p', { class: 'lib-note' }, sel.note) : null, errorEl(sel),
+          h('div', { class: 'row lib-actions' }, actions(sel, true)), factList(sel), extras(sel)]
+          : h('div', { class: 'empty' }, 'Pick a cpinfo on the left.'))));
+    },
+    // Report: a printed register, grouped by case number
+    register(box, ms) {
+      const { groups, keys } = byCase(ms);
+      box.append(h('header', { class: 'lib-doc-head' }, h('h1', {}, 'Register of cpinfos'),
+        h('p', { class: 'muted' }, `${ms.length} on file, grouped by case number. `, usage)),
+      h('div', { class: 'row lib-head' }, search),
+      dropZone('lib-doc-add', h('b', {}, 'Add to the register: '), 'drop a cpinfo here or ', choose, ' with ', nick, caseNo), progress);
+      if (!ms.length) { box.append(empty()); return; }
+      for (const k of keys) {
+        box.append(h('section', { class: 'lib-case' }, h('h2', {}, k === NO_CASE ? 'No case number' : 'Case ' + k),
+          h('ol', {}, groups.get(k).map((m) => h('li', { class: m.ready ? 'click' : '', onclick: () => open(m) },
+            h('span', { class: 'lib-name' }, m.title), ' ',
+            h('span', {}, [m.host, [m.type, m.version].filter(Boolean).join(' '), m.collected && 'collected ' + m.collected, m.size].filter(Boolean).join('; ') + '. '),
+            statusEl(m), m.note ? h('div', { class: 'lib-note' }, m.note) : null, extras(m), errorEl(m),
+            h('div', { class: 'lib-actions' }, actions(m)))))));
+      }
+    },
+    // Console: an `ls -l` style listing with an upload prompt
+    listing(box, ms) {
+      box.append(h('div', { class: 'lib-prompt' }, h('span', { class: 'acc' }, '$ '), 'upload ', dropZone('lib-prompt-drop', '[drop a cpinfo here]'), nick, caseNo, choose), progress,
+        h('div', { class: 'lib-prompt' }, h('span', { class: 'acc' }, '$ '), 'find ', search),
+        h('div', { class: 'lib-prompt muted' }, `total ${ms.length}, `, usage));
+      if (!ms.length) { box.append(empty()); return; }
+      box.append(h('div', { class: 'lib-ls' },
+        h('div', { class: 'lib-ls-row head' }, ['STATUS', 'SIZE', 'UPLOADED', 'VER', 'TYPE', 'HOST', 'CASE', 'NAME', ''].map((x) => h('span', {}, x))),
+        ms.map((m) => h('div', { class: 'lib-ls-row' + (m.ready ? ' click' : ''), onclick: () => open(m) },
+          statusEl(m), h('span', {}, m.size), h('span', {}, m.uploaded), h('span', {}, m.version), h('span', {}, m.type), h('span', {}, m.host),
+          h('span', {}, m.caseNo), h('span', { class: 'lib-name' }, m.title, m.note ? h('span', { class: 'muted' }, '  # ' + m.note) : null, extras(m), errorEl(m)),
+          h('span', { class: 'lib-actions' }, actions(m))))));
+    },
+    // Columns: case, then cpinfo, then details (Finder style)
+    columns(box, ms) {
+      const { groups, keys } = byCase(ms);
+      if (S.caseSel !== '*' && !groups.has(S.caseSel)) S.caseSel = '*';
+      const inCase = S.caseSel === '*' ? ms : groups.get(S.caseSel);
+      const sel = inCase.find((m) => m.id === S.sel) || inCase[0];
+      const trow = (on, label, cnt, fn, dbl) => h('div', { class: 'trow' + (on ? ' sel' : ''), onclick: fn, ondblclick: dbl },
+        h('span', { class: 'lbl' }, label), cnt !== null ? h('span', { class: 'cnt' }, String(cnt)) : null, h('span', { class: 'tw' }, '›'));
+      box.append(h('div', { class: 'row between lib-head' }, h('h1', {}, 'Library'), h('div', { class: 'row' }, usage, search)),
+        dropZone('drop lib-col-drop', h('b', {}, 'Drop a cpinfo here'), ' or ', choose, nick, caseNo), progress,
+        h('div', { class: 'lib-cols' },
+          h('div', { class: 'col' }, h('div', { class: 'group' }, 'Cases'),
+            trow(S.caseSel === '*', 'All cpinfos', ms.length, () => { S.caseSel = '*'; draw(); }),
+            keys.map((k) => trow(S.caseSel === k, k, groups.get(k).length, () => { S.caseSel = k; S.sel = null; draw(); }))),
+          h('div', { class: 'col' }, h('div', { class: 'group' }, 'cpinfos'), inCase.length
+            ? inCase.map((m) => trow(sel && m.id === sel.id, m.title, null, () => { S.sel = m.id; draw(); }, () => open(m))) : empty()),
+          h('div', { class: 'col lib-col-detail' }, sel ? [h('div', { class: 'lib-name' }, sel.title), h('div', {}, statusEl(sel)),
+            sel.note ? h('p', { class: 'lib-note' }, sel.note) : null, errorEl(sel), factList(sel), extras(sel),
+            h('div', { class: 'row lib-actions' }, actions(sel, true))] : h('div', { class: 'muted', style: { padding: '12px' } }, 'Pick a cpinfo.'))));
+    },
+  };
+  const BY_THEME = { panes: 'table', studio: 'recent', cards: 'cards', workbench: 'split', report: 'register', console: 'listing', columns: 'columns' };
+
+  const page = h('div', { class: 'page lib' });
+  root.append(page, fileInput);
+  function draw() {
+    const layout = BY_THEME[document.documentElement.dataset.theme] || 'table';
+    const keepFocus = document.activeElement === search;
+    clear(page);
+    page.dataset.layout = layout;
+    LAYOUTS[layout](page, entries.map(model));
+    if (keepFocus) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
+  }
+  onTheme = () => draw();
+  window.addEventListener('cpv-theme', onTheme);
+
+  async function refresh() {
+    try { entries = await api.entries(S.query); } catch (e) { toast(e.message); return; }
+    api.usage().then((u) => { usage.textContent = `${u.entries} cpinfos, ${fmtBytes(u.total_disk_bytes)} on disk`; }).catch(() => {});
+    draw();
+    const busy = entries.some((e) => e.status === 'indexing' || (e.status === 'ready' && e.search_status === 'building'));
+    clearInterval(timer);
+    timer = busy ? setInterval(refresh, 1500) : null;
+  }
+
+  async function edit(e) {
+    const n = h('input', { class: 'field', value: e.nickname, 'aria-label': 'Nickname' });
+    const c = h('input', { class: 'field', value: e.case_number, 'aria-label': 'Case number' });
+    const note = h('textarea', { class: 'field', rows: '3', 'aria-label': 'Note' }, e.note);
+    const ok = await dialog('Edit labels', h('div', { style: { display: 'grid', gap: '8px' } },
+      h('label', {}, 'Nickname', n), h('label', {}, 'Case #', c), h('label', {}, 'Note', note)),
+    [['Cancel', false], ['Save', true, 'primary']]);
+    if (!ok) return;
+    try { await api.patchEntry(e.id, { nickname: n.value, case_number: c.value, note: note.value }); } catch (err) { toast(err.message); }
+    refresh();
+  }
+
+  async function remove(e) {
+    const ok = await dialog('Delete this cpinfo?', h('p', {}, `${e.nickname || e.filename} and its index will be removed from the server. Share links to it stop working.`),
+      [['Cancel', false], ['Delete', true, 'primary']]);
+    if (!ok) return;
+    try { await api.deleteEntry(e.id); } catch (err) { toast(err.message); }
+    refresh();
+  }
+
+  refresh();
+}

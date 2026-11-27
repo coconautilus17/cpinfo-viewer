@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- cpinfo-viewer starter profile (original work, MIT). -->
+<tabs>
+  <Device>
+    <item label="Hostname" section="hostname" line="7" regex="^(\S+)" append="false"/>
+    <item label="Type" section="General Info" regex="^Type:\s*(.+)$" append="false"/>
+    <item label="Version" section="General Info" regex="^Version:\s*(.+)$" append="false"/>
+    <item label="Version" section="FireWall-1 Version Information" line="4" regex="version\s+(\S+.*)$" append="false"/>
+    <item label="Up time" section="uptime" regex="\bup\s+(.+?),\s+\d+\s+users?" append="false"/>
+    <item label="Date" section="date" line="7" regex="^(.+)$" append="false"/>
+    <item label="Kernel" section="uname -a" regex="^Linux\s+\S+\s+(\S+)" append="false"/>
+  </Device>
+  <Hardware>
+    <item label="Platform" section="OS Assets" regex="^Platform:\s*(.+)$" append="false"/>
+    <item label="Model" section="OS Assets" regex="^Model:\s*(.+)$" append="false"/>
+    <item label="CPU model" section="OS Assets" regex="^CPU Model:\s*(.+?)\s*$" append="false"/>
+    <item label="Cores" section="OS Assets" regex="^Number of Cores:\s*(\d+)" append="false"/>
+    <item label="RAM total (KB)" section="Free Memory Information - free -k -t" regex="^Mem:\s+(\d+)" append="false"/>
+  </Hardware>
+  <Health>
+    <item label="/ in use" section="df -k" regex="(\d+%)\s+/$" append="false"/>
+    <item label="/var/log in use" section="df -k" regex="(\d+%)\s+/var/log$" append="false"/>
+    <item label="Load average" section="uptime" regex="load average:\s*(.+)$" append="false"/>
+    <item label="Swap used (KB)" section="Free Memory Information - free -k -t" regex="^Swap:\s+\d+\s+(\d+)" append="false"/>
+  </Health>
+</tabs>
