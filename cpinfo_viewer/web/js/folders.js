@@ -70,3 +70,18 @@ export function colPathAfterTick(path, ticked, name) {
   if (path[0] === 'ticked') return [];
   return path;
 }
+
+// Search results in two groups: command-output sections, and embedded files that contain the match.
+// Each group lists [section id, its hits] in order of first appearance.
+export function groupHits(hits, kindOf) {
+  const sections = new Map(), files = new Map();
+  let sectionHits = 0, fileHits = 0;
+  for (const x of hits) {
+    const isFile = kindOf(x.section_id) === 'file';
+    const m = isFile ? files : sections;
+    if (!m.has(x.section_id)) m.set(x.section_id, []);
+    m.get(x.section_id).push(x);
+    if (isFile) fileHits++; else sectionHits++;
+  }
+  return { sections: [...sections], files: [...files], sectionHits, fileHits };
+}

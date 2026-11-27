@@ -14,7 +14,8 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+import logging
 from pathlib import Path
 from typing import BinaryIO, Callable, Literal
 
@@ -49,10 +50,13 @@ class Entry:
     search_progress: float = 0.0
     kind: str = "cpinfo"             # "cpinfo" or "cpview" (a CPView history database on its own)
     cpview: list[str] = field(default_factory=list)   # CPView history DBs among the extras
+    keep: bool = False               # pinned: never deleted by the retention policy
+    expires_at: str | None = None    # computed: when retention deletes it (None: kept, or retention off)
 
 
 COLUMNS = ["id", "filename", "nickname", "case_number", "note", "status", "error", "progress", "uploaded_at",
-           "size_bytes", "disk_bytes", "facts", "extras", "search_status", "search_progress", "kind", "cpview"]
+           "size_bytes", "disk_bytes", "facts", "extras", "search_status", "search_progress", "kind", "cpview", "keep"]
+log = logging.getLogger("cpinfo_viewer.library")
 
 
 class _Done(Exception):
@@ -92,7 +96,7 @@ class Library:
             " disk_bytes integer, facts text, extras text)")
         have = {r[1] for r in self._con.execute("pragma table_info(entries)")}
         for col, decl in (("search_status", "text default ''"), ("search_progress", "real default 0"),
-                          ("kind", "text default 'cpinfo'"), ("cpview", "text default '[]'")):
+                          ("kind", "text default 'cpinfo'"), ("cpview", "text default '[]'"), ("keep", "integer default 0")):
             if col not in have:
                 self._con.execute(f"alter table entries add column {col} {decl}")
         self._con.commit()
@@ -121,13 +125,36 @@ class Library:
         d["extras"] = json.loads(d["extras"] or "[]")
         d["cpview"] = json.loads(d.get("cpview") or "[]")
         d["kind"] = d.get("kind") or "cpinfo"
-        return Entry(**d)
+        d["keep"] = bool(d.get("keep"))
+        e = Entry(**d)
+        e.expires_at = self._expiry(e)
+        return e
+
+    def _expiry(self, e: Entry) -> str | None:
+        days = self.settings.retention_days
+        if e.keep or days <= 0 or not e.uploaded_at:
+            return None
+        return (datetime.fromisoformat(e.uploaded_at) + timedelta(days=days)).isoformat(timespec="seconds")
+
+    def purge_expired(self, now: datetime | None = None) -> list[str]:
+        """Delete cpinfos past the retention period (not kept, not still indexing). Returns the deleted ids."""
+        if self.settings.retention_days <= 0:
+            return []
+        now = now or datetime.now(timezone.utc)
+        gone = []
+        for e in self.list():
+            if e.expires_at and e.status != "indexing" and datetime.fromisoformat(e.expires_at) <= now:
+                self.delete(e.id)
+                log.info("retention: deleted %s (%s), added %s", e.id, e.nickname or e.filename, e.uploaded_at)
+                gone.append(e.id)
+        return gone
 
     def _save(self, e: Entry) -> None:
         d = asdict(e)
         d["facts"] = json.dumps(d["facts"])
         d["extras"] = json.dumps(d["extras"])
         d["cpview"] = json.dumps(d["cpview"])
+        d["keep"] = int(d["keep"])
         with self._lock:
             sets = ",".join(f"{c}=excluded.{c}" for c in COLUMNS[1:])
             self._con.execute(f"insert into entries({','.join(COLUMNS)}) values ({','.join('?' * len(COLUMNS))})"
@@ -139,7 +166,7 @@ class Library:
         d = self.entry_dir(e.id)
         if d.is_dir():
             meta = {k: getattr(e, k) for k in ("id", "filename", "nickname", "case_number", "note", "uploaded_at",
-                                               "status", "kind", "facts", "extras", "cpview")}
+                                               "status", "kind", "facts", "extras", "cpview", "keep")}
             (d / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     def entry_dir(self, entry_id: str) -> Path:
@@ -212,8 +239,10 @@ class Library:
         return self._row_to_entry(row)
 
     def update(self, entry_id: str, *, nickname: str | None = None, case_number: str | None = None,
-               note: str | None = None) -> Entry:
+               note: str | None = None, keep: bool | None = None) -> Entry:
         e = self.get(entry_id)
+        if keep is not None:
+            e.keep = bool(keep)
         if nickname is not None:
             e.nickname = nickname.strip()
         if case_number is not None:
@@ -221,7 +250,7 @@ class Library:
         if note is not None:
             e.note = note.strip()
         self._save(e)
-        return e
+        return self.get(entry_id)
 
     def delete(self, entry_id: str) -> None:
         self.get(entry_id)

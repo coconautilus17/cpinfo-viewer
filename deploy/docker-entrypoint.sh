@@ -10,6 +10,11 @@ if [ "$(id -u)" = 0 ]; then
   ids=$(owner "${CPV_GLOBAL_DIR:-/nonexistent}" || owner /data || echo "$(id -u cpinfo) $(id -g cpinfo)")
   uid=${ids% *}; gid=${ids#* }
   [ "$(stat -c %u /data)" = 0 ] && chown "$uid:$gid" /data
+  # Contents written by a different account (an earlier run, a sudo copy) would break uploads: hand them over.
+  if ! setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c 'for d in /data /data/cpinfos /data/tmp /data/inbox; do [ ! -e "$d" ] || [ -w "$d" ] || exit 1; done'; then
+    echo "cpinfo-viewer: /data has files owned by another account; giving them to $uid:$gid" >&2
+    chown -R "$uid:$gid" /data
+  fi
   exec setpriv --reuid="$uid" --regid="$gid" --clear-groups env HOME=/data "$@"
 fi
 exec "$@"

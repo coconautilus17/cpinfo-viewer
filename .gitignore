@@ -12,3 +12,6 @@ __pycache__/
 *.egg-info/
 .pytest_cache/
 tests/fixtures/out/
+compose.override.yaml
+dist/
+build/

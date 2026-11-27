@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cpinfo-viewer"
-version = "0.1.0"
+version = "0.2.0"
 description = "Browser-based viewer and library for Check Point cpinfo diagnostic files"
 readme = "README.md"
 license = { text = "MIT" }

@@ -72,6 +72,7 @@ export const api = {
   policyObject: (id, table, name) => req('GET', `${E(id)}/policy/object?` + q({ table, name })),
   policyDuplicates: (id) => req('GET', `${E(id)}/policy/duplicates`),
   policyRulebase: (id, name) => req('GET', `${E(id)}/policy/rulebase?` + q({ name })),
+  settings: () => req('GET', '/api/settings'),
   createShare: (entry, state) => req('POST', '/api/shares', { entry, state }),
   share: (code) => req('GET', `/api/shares/${encodeURIComponent(code)}`),
 };

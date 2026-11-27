@@ -1,7 +1,8 @@
 // CPView history workspace: presets + explorer on the left, one chart per selected series on a shared time axis.
 import { api } from './api.js';
 import { h, clear, debounce, toast } from './util.js';
-import { drawChart, unitOf, fmtTime } from './charts.js';
+import { drawChart, unitOf, fmtTime, seriesColor } from './charts.js';
+import { idFilter } from './idfilter.js';
 import { splitPane } from './split.js';
 
 const SPLIT_HINT = /(^name$|_name$|name_of|^if_name|disk_path|device|^id$|_id$|cpu$|instance|vs_?id)/i;
@@ -121,13 +122,46 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
         h('b', {}, `${s.cat} / ${s.name}`), h('span', { class: 'row' }, h('span', { class: 'mono muted', style: { fontSize: '11px' } },
           `${s.table}.${s.axis_y}${s.identifier ? ' by ' + s.identifier : ''}`), remove)), box, legend);
       charts.append(card);
+      const filterBox = h('div', { class: 'row cpv-filter hidden' });
+      card.insertBefore(filterBox, box);
       api.cpviewSeries(entryId, { source: state.source, table: s.table, y: s.axis_y, x: s.axis_x, identifier: s.identifier, start, end,
         points: Math.max(200, box.clientWidth || 800) }).then((data) => {
         if (!data.series.length || !data.series.some((x) => x.points.length)) { box.replaceChildren(h('div', { class: 'muted', style: { padding: '10px' } }, 'No values in this time range.')); return; }
         const color = s.color ? `rgb(${s.color.join(',')})` : null;
-        const ids = drawChart(box, data, { start, end, unit: unitOf(s.axis_y, s.table), type: s.type, color, title: s.name, onZoom: zoom });
-        if (ids.length > 1 || ids[0]?.id) legend.replaceChildren(...ids.slice(0, 40).map((x) => h('span', {}, h('i', { style: { background: x.color } }), x.id)));
-        if (data.downsampled) legend.append(h('span', { class: 'muted' }, '(downsampled: zoom in for every sample)'));
+        data.series.forEach((x, i) => { x.color = seriesColor(i, color); });   // colours follow the full list, not the filter
+        const all = data.series;
+        const draw = () => {
+          const keep = idFilter(s.only);
+          const hidden = new Set(s.hidden || []);
+          const shown = all.filter((x) => keep(x.id) && !hidden.has(String(x.id)));
+          if (!shown.length) box.replaceChildren(h('div', { class: 'muted', style: { padding: '10px' } }, 'Every series is filtered out.'));
+          else drawChart(box, { ...data, series: shown }, { start, end, unit: unitOf(s.axis_y, s.table), type: s.type, color, title: s.name, onZoom: zoom });
+          // legend: every series; click one to hide or show it
+          if (all.length > 1 || all[0]?.id) {
+            legend.replaceChildren(...all.slice(0, 64).map((x) => {
+              const off = !keep(x.id) || hidden.has(String(x.id));
+              return h('span', { class: 'cpv-leg' + (off ? ' off' : ''), role: 'button', tabindex: '0', title: off ? 'Show' : 'Hide',
+                onclick: () => {
+                  const hs = new Set(s.hidden || []);
+                  if (hs.has(String(x.id))) hs.delete(String(x.id)); else if (keep(x.id)) hs.add(String(x.id));
+                  s.hidden = [...hs]; onChange(); draw();
+                } }, h('i', { style: { background: x.color } }), String(x.id));
+            }));
+          }
+          if (data.downsampled) legend.append(h('span', { class: 'muted' }, '(downsampled: zoom in for every sample)'));
+          count.textContent = all.length > 1 ? `showing ${shown.length} of ${all.length}` : '';
+        };
+        const count = h('span', { class: 'muted small' });
+        if (all.length > 1) {
+          const label = /cpu|core/i.test(s.identifier || '') ? 'Cores' : (s.identifier || 'Series');
+          const f = h('input', { class: 'field mono', value: s.only || '', 'aria-label': `Filter ${label}`, style: { width: '14rem' },
+            placeholder: /cpu|core/i.test(s.identifier || '') ? '0-3, 7   or   !0' : 'eth*, !lo' });
+          f.oninput = debounce(() => { s.only = f.value; s.hidden = []; onChange(); draw(); }, 250);
+          filterBox.append(h('label', { class: 'small' }, label), f, count,
+            h('button', { class: 'btn small', type: 'button', onclick: () => { s.only = ''; s.hidden = []; f.value = ''; onChange(); draw(); } }, 'Show all'));
+          filterBox.classList.remove('hidden');
+        }
+        draw();
       }).catch((e) => box.replaceChildren(h('div', { class: 'muted', style: { padding: '10px' } }, e.message)));
     }
   }

@@ -2,6 +2,10 @@
 const NS = 'http://www.w3.org/2000/svg';
 const PALETTE = ['var(--acc)', 'var(--ink)', '#2f7fd1', '#2f8f4e', '#b4540a', '#8a3ffc', '#d12771', '#0f9b9b', '#7a6447', '#5f6168'];
 
+export function seriesColor(i, first = null) {
+  return i === 0 && first ? first : PALETTE[i % PALETTE.length];
+}
+
 function el(tag, attrs = {}, text) {
   const e = document.createElementNS(NS, tag);
   for (const [k, v] of Object.entries(attrs)) if (v !== null && v !== undefined) e.setAttribute(k, v);
@@ -87,7 +91,7 @@ export function drawChart(container, data, opts) {
   const plot = el('g', { 'clip-path': `url(#${clip.id})` });
   svg.append(plot);
   data.series.forEach((s, i) => {
-    const color = (i === 0 && opts.color) ? opts.color : PALETTE[i % PALETTE.length];
+    const color = s.color || seriesColor(i, opts.color);   // a colour set by the caller (stable across filters) wins
     s.color = color;
     if (isText) {
       const laneY = M.t + 10 + (i % Math.max(1, Math.floor(ih / 22))) * 22;

@@ -1,0 +1,61 @@
+# Builds the Windows desktop app and its installer, smoke-tests the real .exe, and uploads the installer.
+# Run it from the Actions tab (workflow_dispatch) or by pushing a tag like v0.2.0 (also attaches it to a release).
+name: windows-installer
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install . pyinstaller
+      - name: Version
+        id: v
+        shell: bash
+        run: echo "version=$(python -c 'import tomllib;print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')" >> "$GITHUB_OUTPUT"
+      - name: Build the app (PyInstaller)
+        run: pyinstaller --noconfirm --distpath dist --workpath build packaging/windows/cpinfo-viewer.spec
+      - name: Smoke test the real exe (start, upload, parallel index, search)
+        shell: pwsh
+        run: |
+          $env:CPV_NO_BROWSER = "1"; $env:CPV_PORT = "8475"; $env:LOCALAPPDATA = "$env:RUNNER_TEMP\appdata"
+          python -c "import sys; sys.path.insert(0, 'tests/fixtures'); from pathlib import Path; from make_synthetic import make_synthetic; print(make_synthetic(Path('smoke'), big_lines=1400000, name='big.info'))"
+          $p = Start-Process -FilePath dist\cpinfo-viewer\cpinfo-viewer.exe -PassThru -RedirectStandardOutput smoke\out.txt -RedirectStandardError smoke\err.txt
+          $ok = $false
+          for ($i = 0; $i -lt 60; $i++) { try { Invoke-RestMethod http://127.0.0.1:8475/api/health | Out-Null; $ok = $true; break } catch { Start-Sleep 1 } }
+          if (-not $ok) { Get-Content smoke\err.txt; throw "server did not start" }
+          $e = Invoke-RestMethod -Method Post -InFile smoke\big.info -ContentType application/octet-stream "http://127.0.0.1:8475/api/entries?filename=big.info"
+          for ($i = 0; $i -lt 180; $i++) { $s = Invoke-RestMethod "http://127.0.0.1:8475/api/entries/$($e.id)"; if ($s.status -eq 'ready' -and $s.search_status -eq 'ready') { break }; if ($s.status -eq 'failed') { throw $s.error }; Start-Sleep 1 }
+          if ($s.search_status -ne 'ready') { throw "indexing did not finish: $($s.status) / $($s.search_status)" }
+          $hits = (Invoke-RestMethod "http://127.0.0.1:8475/api/entries/$($e.id)/search?q=1399999&mode=word").hits
+          if ($hits.Count -ne 1) { throw "search returned $($hits.Count) hits" }
+          $listeners = (Get-NetTCPConnection -LocalPort 8475 -State Listen).Count
+          if ($listeners -ne 1) { throw "$listeners listeners on the port" }
+          Write-Host "smoke test passed: indexed, searched, one server"
+          Stop-Process -Id $p.Id -Force
+          Get-Process cpinfo-viewer -ErrorAction SilentlyContinue | Stop-Process -Force
+      - name: Build the installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $env:Path += ";C:\Program Files (x86)\Inno Setup 6"
+          if (-not (Get-Command iscc -ErrorAction SilentlyContinue)) { choco install innosetup -y --no-progress | Out-Null }
+          iscc /DAppVersion=${{ steps.v.outputs.version }} packaging\windows\installer.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cpinfo-viewer-setup-${{ steps.v.outputs.version }}
+          path: dist/cpinfo-viewer-setup-*.exe
+      - name: Attach to the release (tags only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/cpinfo-viewer-setup-*.exe

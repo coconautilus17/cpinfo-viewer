@@ -42,7 +42,7 @@ def _sid(client, eid, name):
 
 
 def test_health(client):
-    assert client.get("/api/health").json() == {"ok": True, "builtin": "starter"}
+    assert client.get("/api/health").json() == {"ok": True, "builtin": "starter", "storage": []}
 
 
 def test_index_html_served(client):
@@ -313,3 +313,11 @@ def test_global_profile_api(client):
     eff = client.get("/api/profiles/global").json()["effective"]["categories"]
     assert any(c["name"] == "SIC" and c["exclude"] == ["x.C"] for c in eff)
     assert client.delete("/api/profiles/global").status_code == 403
+
+
+def test_keep_pin_and_settings(client, modern_info):
+    e = _upload(client, modern_info)
+    assert client.get("/api/settings").json()["retention_days"] == 15
+    assert client.get(f"/api/entries/{e['id']}").json()["expires_at"]
+    r = client.patch(f"/api/entries/{e['id']}", json={"keep": True}).json()
+    assert r["keep"] is True and r["expires_at"] is None

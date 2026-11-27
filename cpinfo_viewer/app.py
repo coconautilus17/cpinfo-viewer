@@ -1,6 +1,7 @@
 """FastAPI app: JSON API for the library, viewers, rules and profiles, plus the static frontend."""
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import uuid
@@ -17,7 +18,9 @@ from . import cpview, policy, sqlite_view
 from .config import Settings
 from .formats import FormatError
 from .index import SearchNotReady
+from . import storage
 from .inbox import Watcher
+from .retention import Janitor
 from .library import Library, NotReady
 from .profiles import DEFAULT, ProfileStore
 from .shares import ShareStore
@@ -44,10 +47,17 @@ def create_app(settings: Settings) -> FastAPI:
         state["shares"] = ShareStore(settings)
         state["lib"] = Library(settings, profiles.builtin)
         app.state.library = state["lib"]
+        for msg in storage.check(settings.data_dir):
+            logging.getLogger("cpinfo_viewer").error("%s", msg)
         watcher = Watcher(state["lib"], interval_s=settings.inbox_interval_s) if settings.inbox_interval_s > 0 else None
         if watcher:
             watcher.start()
+        janitor = Janitor(state["lib"], settings.retention_check_s) if settings.retention_days > 0 else None
+        if janitor:
+            janitor.start()
         yield
+        if janitor:
+            janitor.stop()
         if watcher:
             watcher.stop()
         state["lib"].close()
@@ -79,7 +89,8 @@ def create_app(settings: Settings) -> FastAPI:
     # ---------- health ----------
     @app.get("/api/health")
     def health():
-        return {"ok": True, "builtin": profiles().builtin_source()}
+        # storage: problems writing the data folder (shown as a banner in the Library); empty when all is well
+        return {"ok": True, "builtin": profiles().builtin_source(), "storage": storage.check(settings.data_dir)}
 
     @app.get("/api/usage")
     def usage():
@@ -93,11 +104,15 @@ def create_app(settings: Settings) -> FastAPI:
     @app.post("/api/entries", status_code=201)
     async def upload(request: Request, filename: str, nickname: str = "", case_number: str = "", note: str = ""):
         tmp_dir = settings.data_dir / "tmp"
-        tmp_dir.mkdir(exist_ok=True)
         tmp = tmp_dir / uuid.uuid4().hex
         size = 0
         try:
-            with open(tmp, "wb") as f:
+            try:
+                tmp_dir.mkdir(exist_ok=True)
+                f = open(tmp, "wb")
+            except PermissionError:
+                raise PermissionError(storage.problem(tmp_dir, settings.data_dir)) from None
+            with f:
                 async for chunk in request.stream():
                     size += len(chunk)
                     if size > settings.max_upload_bytes:
@@ -117,8 +132,12 @@ def create_app(settings: Settings) -> FastAPI:
     @app.patch("/api/entries/{eid}")
     async def patch_entry(eid: str, request: Request):
         body = await request.json()
-        e = lib().update(eid, **{k: body[k] for k in ("nickname", "case_number", "note") if k in body})
+        e = lib().update(eid, **{k: body[k] for k in ("nickname", "case_number", "note", "keep") if k in body})
         return asdict(e)
+
+    @app.get("/api/settings")
+    def server_settings():
+        return {"retention_days": settings.retention_days}
 
     @app.delete("/api/entries/{eid}", status_code=204)
     def delete_entry(eid: str):

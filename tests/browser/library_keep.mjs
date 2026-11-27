@@ -1,0 +1,23 @@
+// Manual browser check: Keep / Unkeep and the retention note on the Library page (Panes). node tests/browser/library_keep.mjs 9333 /tmp/out.png
+const [port, out] = process.argv.slice(2);
+const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);
+await new Promise((r) => ws.addEventListener('open', r));
+let id = 0; const wait = new Map(); const errs = [];
+ws.addEventListener('message', (m) => { const d = JSON.parse(m.data); if (d.method === 'Runtime.exceptionThrown') errs.push(d.params.exceptionDetails.exception?.description); if (wait.has(d.id)) { wait.get(d.id)(d); wait.delete(d.id); } });
+const cmd = (method, params = {}) => new Promise((r) => { const i = ++id; wait.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async (e) => (await cmd('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true })).result.result?.value;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+await cmd('Runtime.enable'); await cmd('Emulation.setDeviceMetricsOverride', { width: 1440, height: 760, deviceScaleFactor: 1, mobile: false });
+await cmd('Page.navigate', { url: 'http://localhost:8460/?theme=panes#/library' });
+for (let i = 0; i < 40 && !(await ev(`document.querySelectorAll('.lib .status').length >= 4`)); i++) await sleep(250);
+const rowOf = `[...document.querySelectorAll('.lib tr')].find((r) => r.textContent.includes('QC gateway A'))`;
+console.log('note   ', await ev(`document.querySelector('.lib-retention').textContent`));
+console.log('before ', await ev(`${rowOf}.querySelector('.lib-expiry').textContent`));
+await ev(`[...${rowOf}.querySelectorAll('.btn')].find((b) => b.textContent === 'Keep').click()`); await sleep(800);
+console.log('kept   ', await ev(`${rowOf}.querySelector('.lib-expiry').textContent`), '| button:', await ev(`[...${rowOf}.querySelectorAll('.btn')].map((b) => b.textContent).join(',')`));
+const shot = await cmd('Page.captureScreenshot', { format: 'png' });
+(await import('node:fs')).writeFileSync(out, Buffer.from(shot.result.data, 'base64'));
+await ev(`[...${rowOf}.querySelectorAll('.btn')].find((b) => b.textContent === 'Unkeep').click()`); await sleep(800);
+console.log('unkept ', await ev(`${rowOf}.querySelector('.lib-expiry').textContent`));
+console.log('errors ', JSON.stringify(errs)); process.exit(0);

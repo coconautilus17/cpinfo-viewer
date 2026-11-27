@@ -8,7 +8,7 @@ on a lab machine or your own computer, so it works the same from Windows, macOS 
 
 ## What it does
 
-- **Library**: every uploaded cpinfo is kept, with a nickname, case number and notes. Download the original
+- **Library**: uploaded cpinfos are kept for 15 days (configurable; **Keep** pins one), with a nickname, case number and notes. Download the original
   file back, re-index or delete it. Files copied into the server's `inbox/` folder are imported automatically.
 - **Viewer**: General Info at a glance, sections grouped into categories and topics, embedded files bundled by
   folder, fast full-text search (whole word or substring) across the whole cpinfo, find within a section,
@@ -25,6 +25,12 @@ on a lab machine or your own computer, so it works the same from Windows, macOS 
 
 ## Run it
 
+### Windows app
+
+Download `cpinfo-viewer-setup-<version>.exe` from the [Releases](https://github.com/coconautilus17/cpinfo-viewer/releases)
+page and run it (no admin rights needed). Start **cpinfo-viewer** from the Start menu: it runs on this computer
+only and opens in your browser. Your library is kept in `%LOCALAPPDATA%\cpinfo-viewer`, also after uninstalling.
+
 ### Docker
 
 ```sh
@@ -33,6 +39,11 @@ docker compose up -d --build
 ```
 
 Open `http://<server>:8460`. Data lives in `./data`. The app runs as the user who owns the checkout.
+
+### Podman, on the machine's own network
+
+Host networking (no bridge, NAT or port forwarding), rootless, optionally started by systemd:
+see [`deploy/podman/`](deploy/podman/README.md).
 
 ### Ubuntu or Debian as a service (no Docker)
 
@@ -63,6 +74,7 @@ Requires Python 3.11 or newer. Tests that need real cpinfo samples run when `CPI
 | `CPV_MAX_UPLOAD_BYTES` | 4 GB | Largest upload accepted |
 | `CPV_DEFAULTS_DIR` | not set | Folder of DiagnosticsView rule XMLs to use as the built-in profile |
 | `CPV_GLOBAL_DIR` | `cpinfo_viewer/global_profile` | Where the shared global profile is kept |
+| `CPV_RETENTION_DAYS` | `15` | Delete cpinfos this many days after they were added (`0` keeps them forever). **Keep** in the Library pins one |
 
 ## Profiles
 

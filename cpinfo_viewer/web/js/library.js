@@ -26,13 +26,33 @@ function model(e) {
     caseNo: e.case_number || '', host: f.Hostname || '', type: f.Type || '', version: f.Version || '',
     collected: f.Date || '', uploaded: fmtDate(e.uploaded_at), size: fmtBytes(e.size_bytes), status,
     statusClass: e.status, error: e.error || '', extras: e.extras || [], ready: e.status === 'ready',
+    keep: !!e.keep, expires: expiryText(e),
   };
+}
+
+// "deleted in 12 days" / "deleted today" / "kept"; empty when retention is off
+function expiryText(e) {
+  if (e.keep) return 'kept';
+  if (!e.expires_at) return '';
+  const days = Math.ceil((Date.parse(e.expires_at) - Date.now()) / 86400000);
+  return days <= 0 ? 'deleted today' : days === 1 ? 'deleted tomorrow' : `deleted in ${days} days`;
 }
 
 export function render(root, ctx) {
   destroy();
   let entries = [];
-  const usage = h('span', { class: 'muted mono lib-usage', style: { fontSize: '12px' } });
+  let retentionDays = 0;
+  const retentionNote = h('span', { class: 'muted small lib-retention' });
+  let storageProblems = [];
+  api.health().then((hl) => { storageProblems = hl.storage || []; draw(); }).catch(() => {});
+  api.settings().then((s) => {
+    retentionDays = s.retention_days;
+    retentionNote.textContent = retentionDays > 0 ? `cpinfos are deleted ${retentionDays} days after they are added; Keep pins one.` : '';
+    draw();
+  }).catch(() => {});
+  const usageText = h('span', { class: 'muted mono', style: { fontSize: '12px' } });
+
+  const usage = h('span', { class: 'lib-usage' });   // usage line + retention note, placed by each layout
 
   // ---------- upload (one set of controls, placed by each layout) ----------
   const nick = h('input', { class: 'field', placeholder: 'Nickname', 'aria-label': 'Nickname' });
@@ -83,12 +103,16 @@ export function render(root, ctx) {
     withOpen && m.ready ? h('button', { class: 'btn small primary', type: 'button', onclick: stop(() => open(m)) }, 'Open') : null,
     h('a', { class: 'btn small', href: api.originalUrl(m.id), download: '', onclick: (ev) => ev.stopPropagation() }, 'Download'),
     h('button', { class: 'btn small', type: 'button', onclick: stop(() => edit(m.e)) }, 'Edit'),
+    retentionDays > 0 ? h('button', { class: 'btn small' + (m.keep ? ' on' : ''), type: 'button', 'aria-pressed': String(m.keep),
+      title: m.keep ? 'Kept: retention will not delete it. Click to let it expire again.' : `Keep it past the ${retentionDays}-day retention`,
+      onclick: stop(async () => { try { await api.patchEntry(m.id, { keep: !m.keep }); } catch (err) { toast(err.message); } refresh(); }) }, m.keep ? 'Unkeep' : 'Keep') : null,
     m.statusClass === 'failed' ? h('button', { class: 'btn small', type: 'button', onclick: stop(async () => { await api.reindex(m.id); refresh(); }) }, 'Re-index') : null,
     h('button', { class: 'btn small', type: 'button', onclick: stop(() => remove(m.e)) }, 'Delete'),
   ].filter(Boolean);
   const extras = (m) => (m.extras.length ? h('div', { class: 'lib-extras' }, 'Extras: ',
     m.extras.map((x) => h('a', { href: api.extraUrl(m.id, x), download: '', onclick: (ev) => ev.stopPropagation() }, x))) : null);
-  const statusEl = (m) => h('span', { class: 'status ' + m.statusClass, title: m.error }, m.status);
+  const statusEl = (m) => h('span', { class: 'lib-status' }, h('span', { class: 'status ' + m.statusClass, title: m.error }, m.status),
+    m.expires ? h('span', { class: 'lib-expiry' + (m.keep ? ' kept' : '') }, m.expires) : null);
   const errorEl = (m) => (m.error ? h('div', { class: 'muted lib-error' }, m.error) : null);
   const facts = (m) => [['Case #', m.caseNo], ['Host', m.host], ['Type', m.type], ['Version', m.version], ['Collected', m.collected],
     ['Uploaded', m.uploaded], ['Size', m.size], ['File', m.file]];
@@ -113,7 +137,7 @@ export function render(root, ctx) {
         h('tbody', {}, ms.map((m) => h('tr', { class: m.ready ? 'click' : '', onclick: () => open(m) },
           h('td', { class: 'lib-title' }, m.named ? m.title : h('span', { class: 'muted' }, m.title), m.note ? h('div', { class: 'muted lib-note' }, m.note) : null, extras(m)),
           h('td', { class: 'mono nowrap' }, m.caseNo), h('td', { class: 'mono' }, m.host), h('td', {}, m.type), h('td', { class: 'nowrap' }, m.version),
-          h('td', { class: 'mono small' }, m.collected), h('td', { class: 'mono small nowrap' }, m.uploaded), h('td', { class: 'mono small nowrap', style: { textAlign: 'right' } }, m.size),
+          h('td', { class: 'mono small' }, m.collected), h('td', { class: 'mono small' }, m.uploaded), h('td', { class: 'mono small nowrap', style: { textAlign: 'right' } }, m.size),
           h('td', {}, statusEl(m), errorEl(m)), h('td', { class: 'lib-actions' }, actions(m))))))));
     },
     // Studio: an app home screen; big drop zone, then the recent cpinfos as rich rows
@@ -219,6 +243,11 @@ export function render(root, ctx) {
     const keepFocus = document.activeElement === search;
     clear(page);
     page.dataset.layout = layout;
+    usage.replaceChildren(usageText, retentionNote.textContent ? ' ' : '', retentionNote);
+    if (storageProblems.length) {
+      page.append(h('div', { class: 'lib-banner', role: 'alert' }, h('b', {}, 'Uploads will fail: the server cannot write its data folder.'),
+        storageProblems.map((m) => h('div', { class: 'mono' }, m))));
+    }
     LAYOUTS[layout](page, entries.map(model));
     if (keepFocus) { search.focus(); search.setSelectionRange(search.value.length, search.value.length); }
   }
@@ -227,7 +256,7 @@ export function render(root, ctx) {
 
   async function refresh() {
     try { entries = await api.entries(S.query); } catch (e) { toast(e.message); return; }
-    api.usage().then((u) => { usage.textContent = `${u.entries} cpinfos, ${fmtBytes(u.total_disk_bytes)} on disk`; }).catch(() => {});
+    api.usage().then((u) => { usageText.textContent = `${u.entries} cpinfos, ${fmtBytes(u.total_disk_bytes)} on disk`; }).catch(() => {});
     draw();
     const busy = entries.some((e) => e.status === 'indexing' || (e.status === 'ready' && e.search_status === 'building'));
     clearInterval(timer);

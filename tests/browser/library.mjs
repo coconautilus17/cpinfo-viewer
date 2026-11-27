@@ -1,4 +1,4 @@
-// Manual browser check: Library page functions in one theme (actions, Edit dialog, search, open, no sideways scroll).
+// Manual browser check: Library page functions in one theme (actions, Edit dialog, search, open, no sideways scroll incl. inner scroll boxes).
 // Needs 4 entries incl. two named "QC gateway A/B" and one failed upload. node tests/browser/library.mjs 9333 <theme>
 const [port, theme] = process.argv.slice(2);
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
@@ -25,8 +25,8 @@ check('download link points at the original', /\/api\/entries\/[0-9a-f]+\/origin
 await ev(`[...document.querySelectorAll('.lib .btn')].find((b) => b.textContent.trim() === 'Edit').click()`); await sleep(300);
 check('Edit opens the label dialog', await ev(`!!document.querySelector('.dlg') && document.querySelector('.dlg').textContent.includes('Edit labels')`));
 await ev(`[...document.querySelectorAll('.dlg .btn')].find((b) => b.textContent.trim() === 'Cancel').click()`); await sleep(200);
-for (const w of [1440, 1100]) { await size(w); const o = await ev(`(() => { const p = document.querySelector('.page.lib'); return [p.scrollWidth, p.clientWidth, document.documentElement.scrollWidth, innerWidth]; })()`);
-  check(`no sideways scroll at ${w}px`, o[0] <= o[1] + 1 && o[2] <= o[3] + 1, o); }
+for (const w of [1440, 1100]) { await size(w); const o = await ev(`(() => { const p = document.querySelector('.page.lib'); const inner = [...document.querySelectorAll('.lib .scroll, .lib-ls, .lib-split-list, .lib-cols .col')].filter((x) => x.scrollWidth > x.clientWidth + 1).map((x) => x.className + ' ' + x.scrollWidth + '>' + x.clientWidth); return [p.scrollWidth, p.clientWidth, document.documentElement.scrollWidth, innerWidth, inner]; })()`);
+  check(`no sideways scroll at ${w}px`, o[0] <= o[1] + 1 && o[2] <= o[3] + 1 && !o[4].length, o); }
 await size(1440);
 // in split/columns pick QC gateway A first
 if (!perRow) { await ev(`[...document.querySelectorAll('.lib .lib-line, .lib-cols .col:nth-child(2) .trow')].find((r) => r.textContent.includes('QC gateway A')).click()`); await sleep(300);

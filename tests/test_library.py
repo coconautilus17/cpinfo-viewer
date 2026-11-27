@@ -137,3 +137,64 @@ def test_search_rebuilt_after_restart(tmp_path, modern_info):
     assert lb2.wait_search(e.id, 30).search_status == "ready"
     assert lb2.index(e.id).search("synthetic-gw")
     lb2.close()
+
+
+# ---------- retention ----------
+def _age(lib, entry_id, days):
+    """Pretend an entry was added `days` ago."""
+    from datetime import datetime, timedelta, timezone
+    when = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="microseconds")
+    lib._con.execute("update entries set uploaded_at=? where id=?", (when, entry_id))
+    lib._con.commit()
+
+
+def test_retention_default_is_15_days():
+    assert Settings(data_dir=Path("x")).retention_days == 15
+
+
+def test_retention_deletes_old_entries_but_not_kept_or_recent(tmp_path, modern_info):
+    rs = xmlio.load_dir(STARTER)
+    lib = Library(Settings(data_dir=tmp_path / "data", retention_days=15), lambda: rs)
+    try:
+        old, kept, recent = (lib.wait(_upload(lib, modern_info, nickname=n).id, 30) for n in ("old", "kept", "recent"))
+        lib.update(kept.id, keep=True)
+        _age(lib, old.id, 16)
+        _age(lib, kept.id, 40)
+        _age(lib, recent.id, 14)
+        assert lib.purge_expired() == [old.id]
+        assert not lib.entry_dir(old.id).exists()
+        assert {e.nickname for e in lib.list()} == {"kept", "recent"}
+        assert lib.get(kept.id).keep is True and lib.get(kept.id).expires_at is None
+        exp = lib.get(recent.id).expires_at
+        assert exp and exp > lib.get(recent.id).uploaded_at          # 15 days after it was added
+    finally:
+        lib.close()
+
+
+def test_retention_zero_keeps_everything(tmp_path, modern_info):
+    rs = xmlio.load_dir(STARTER)
+    lib = Library(Settings(data_dir=tmp_path / "data", retention_days=0), lambda: rs)
+    try:
+        e = lib.wait(_upload(lib, modern_info).id, 30)
+        _age(lib, e.id, 400)
+        assert lib.purge_expired() == [] and lib.get(e.id).expires_at is None
+    finally:
+        lib.close()
+
+
+def test_retention_never_deletes_while_indexing(tmp_path, modern_info):
+    rs = xmlio.load_dir(STARTER)
+    lib = Library(Settings(data_dir=tmp_path / "data", retention_days=1), lambda: rs)
+    try:
+        e = lib.wait(_upload(lib, modern_info).id, 30)
+        _age(lib, e.id, 5)
+        lib._con.execute("update entries set status='indexing' where id=?", (e.id,))
+        lib._con.commit()
+        assert lib.purge_expired() == []
+    finally:
+        lib.close()
+
+
+def test_retention_from_env(monkeypatch):
+    monkeypatch.setenv("CPV_RETENTION_DAYS", "30")
+    assert Settings.from_env().retention_days == 30

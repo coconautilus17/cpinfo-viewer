@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { h, put, clear, debounce, toast, dialog, markedText, queryRegex, prefs } from './util.js';
-import { folderLayout, bundle, colPathAfterTick } from './folders.js';
+import { folderLayout, bundle, colPathAfterTick, groupHits } from './folders.js';
 import { groupTopics } from './topics.js';
 import { TextView } from './textview.js';
 import { tableView, sqliteView } from './views.js';
@@ -130,6 +130,19 @@ function parentName(sid) {
   const n = S.nodes.get(sid);
   const p = n && n.parent !== null && n.parent !== undefined ? S.nodes.get(n.parent) : null;
   return p ? (p.name || '(unnamed)') : 'top level';
+}
+
+// cpinfo sometimes collects the same file more than once: say which copy a row is
+function copyNote(sid) {
+  const s = S;
+  if (!s.copies) {
+    s.copies = new Map();
+    const byPath = new Map();
+    for (const [id, n] of s.nodes) if (n.kind === 'file' && n.path) { if (!byPath.has(n.path)) byPath.set(n.path, []); byPath.get(n.path).push(id); }
+    for (const ids of byPath.values()) if (ids.length > 1) ids.sort((a, b) => a - b).forEach((id, i) => s.copies.set(id, `copy ${i + 1} of ${ids.length}`));
+  }
+  const c = s.copies.get(sid);
+  return c ? h('span', { class: 'muted', style: { fontWeight: 400 } }, `  (${c})`) : null;
 }
 
 function labelOf(sid) {
@@ -308,15 +321,27 @@ function drawNavList() {
   const L = clear(s.el.list);
   if (s.hits) {
     L.append(h('div', { class: 'group' }, 'Search results', h('button', { class: 'btn link', type: 'button', onclick: () => { s.search.q = ''; s.el.nav.querySelector('input.field').value = ''; runSearch(); } }, 'clear')));
-    const by = new Map();
-    for (const x of s.hits) { if (!by.has(x.section_id)) by.set(x.section_id, []); by.get(x.section_id).push(x); }
+    // two groups: command-output sections, and embedded files that contain the match
+    const g = groupHits(s.hits, (sid) => (s.nodes.get(sid) || {}).kind);
+    s.hitsOpen = s.hitsOpen || { sections: true, files: true };
     const box = h('div', { class: 'hits' });
-    for (const [sid, list] of by) {
-      box.append(h('div', { class: 'hit', onclick: () => openSection(sid, list[0].line, s.search.q) },
-        h('div', { class: 'sec' }, h('span', { class: 'lbl' }, labelOf(sid)), h('span', { class: 'muted' }, String(list.length))),
-        h('div', { class: 'snip' }, `${list[0].line}: `, markedText(list[0].snippet))));
-      if (box.childElementCount > 400) break;
-    }
+    const part = (key, title, entries, nHits) => {
+      if (!entries.length) return;
+      const open = s.hitsOpen[key];
+      box.append(h('div', { class: 'hit-group', role: 'button', tabindex: '0', 'aria-expanded': String(open),
+        onclick: () => { s.hitsOpen[key] = !open; drawNavList(); } },
+      h('span', { class: 'tw' }, open ? '▾' : '▸'), h('span', { class: 'lbl' }, title),
+      h('span', { class: 'muted' }, `${nHits} hits in ${entries.length}`)));
+      if (!open) return;
+      for (const [sid, list] of entries.slice(0, 400)) {
+        box.append(h('div', { class: 'hit', onclick: () => openSection(sid, list[0].line, s.search.q) },
+          h('div', { class: 'sec' }, h('span', { class: 'lbl' }, labelOf(sid), copyNote(sid)), h('span', { class: 'muted' }, String(list.length))),
+          h('div', { class: 'snip' }, `${list[0].line}: `, markedText(list[0].snippet))));
+      }
+      if (entries.length > 400) box.append(h('div', { class: 'muted', style: { padding: '4px 12px', fontSize: '12px' } }, `${entries.length - 400} more; refine the search.`));
+    };
+    part('sections', 'Sections', g.sections, g.sectionHits);
+    part('files', 'Files', g.files, g.fileHits);
     if (!s.hits.length) box.append(h('div', { class: 'empty', style: { padding: '12px' } }, 'No matches.'));
     L.append(box);
   }
