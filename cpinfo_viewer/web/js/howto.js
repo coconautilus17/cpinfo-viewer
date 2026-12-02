@@ -83,7 +83,7 @@ const SECTIONS = [
     pre('podman rm -f cpinfo-viewer\npodman run -d --name cpinfo-viewer --network host --restart=always \\\n  -v /var/log/cpinfo-viewer/data:/data \\\n  -v /var/log/cpinfo-viewer/dv-config:/defaults:ro -e CPV_DEFAULTS_DIR=/defaults \\\n  localhost/cpinfo-viewer:latest'),
     h('p', {}, h('b', {}, 'Native install (Linux or Mac)'), ':'),
     pre('CPV_DEFAULTS_DIR=/path/to/dv-config cpinfo-viewer serve'),
-    h('p', {}, 'For the systemd service, add ', code('Environment=CPV_DEFAULTS_DIR=/path/to/dv-config'), ' to the ', code('[Service]'), ' section.'),
+    h('p', {}, 'For the systemd service (', code('deploy/install.sh'), '), add ', code('CPV_DEFAULTS_DIR=/path/to/dv-config'), ' to ', code('/etc/cpinfo-viewer.env'), '.'),
     h('p', {}, h('b', {}, 'Windows app'), ': set the variable for your account, then quit cpinfo-viewer (close its window) and start it again:'),
     pre('setx CPV_DEFAULTS_DIR "C:\\Users\\you\\dv-config"'),
     h('h3', {}, '3. Check'),
