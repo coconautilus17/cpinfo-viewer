@@ -80,6 +80,8 @@ including a reboot. `admin` is root on Gaia, and Gaia's `podman-docker` package 
 4. **DiagnosticsView rules (optional).** Copy the XMLs to `/var/log/cpinfo-viewer/dv-config` and add
    `-v /var/log/cpinfo-viewer/dv-config:/defaults:ro -e CPV_DEFAULTS_DIR=/defaults` to the `podman run` line
    (remove and re-create the container: `podman rm -f cpinfo-viewer`, then run it again; the data stays).
+   The files may belong to root with any permissions: the container reads a private copy when it cannot
+   read them directly.
 
 **Update:** load the new image, then `podman rm -f cpinfo-viewer` and the same `podman run` line.
 **Reach it:** `http://<gaia address>:4434`. On a management server nothing filters the port; if the machine

@@ -1,7 +1,7 @@
 ; Inno Setup script: per-user installer for the desktop app (no admin rights needed).
 ; Built by .github/workflows/windows.yml after PyInstaller: iscc /DAppVersion=x.y.z packaging\windows\installer.iss
 #ifndef AppVersion
-  #define AppVersion "0.2.2"
+  #define AppVersion "0.2.3"
 #endif
 
 [Setup]

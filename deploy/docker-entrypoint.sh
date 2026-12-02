@@ -23,6 +23,15 @@ if [ "$(id -u)" = 0 ]; then
     echo "cpinfo-viewer: the global profile folder $g is not writable by $uid:$gid; giving it to that account" >&2
     chown -R "$uid:$gid" "$g" || echo "cpinfo-viewer: could not change $g; the global profile stays read-only" >&2
   fi
+  # DiagnosticsView rule XMLs are usually mounted read-only, often from a folder only root can read (copied
+  # with sudo or scp as root). Ownership of a read-only mount cannot change, so use a private readable copy.
+  d=${CPV_DEFAULTS_DIR:-}
+  if [ -n "$d" ] && [ -d "$d" ] && ! setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \
+      '[ -r "$1" ] && [ -x "$1" ] || exit 1; for f in "$1"/*; do [ ! -e "$f" ] || [ -r "$f" ] || exit 1; done' _ "$d"; then
+    echo "cpinfo-viewer: $uid:$gid cannot read the DiagnosticsView rules in $d; using a readable copy" >&2
+    rm -rf /tmp/cpv-defaults && cp -r "$d" /tmp/cpv-defaults && chown -R "$uid:$gid" /tmp/cpv-defaults \
+      && export CPV_DEFAULTS_DIR=/tmp/cpv-defaults
+  fi
   exec setpriv --reuid="$uid" --regid="$gid" --clear-groups env HOME=/data "$@"
 fi
 exec "$@"

@@ -49,6 +49,8 @@ def create_app(settings: Settings) -> FastAPI:
         app.state.library = state["lib"]
         for msg in storage.check(settings.data_dir):
             logging.getLogger("cpinfo_viewer").error("%s", msg)
+        if profiles.builtin_source() == "unreadable":
+            logging.getLogger("cpinfo_viewer").error("%s", profiles.defaults_problem())
         watcher = Watcher(state["lib"], interval_s=settings.inbox_interval_s) if settings.inbox_interval_s > 0 else None
         if watcher:
             watcher.start()

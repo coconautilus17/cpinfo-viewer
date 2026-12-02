@@ -194,7 +194,9 @@ server a copy of its XMLs and the **default** profile uses them instead of the s
      systemd service, add `CPV_DEFAULTS_DIR=/path/to/dv-config` to `/etc/cpinfo-viewer.env`.
    - **Windows app**: `setx CPV_DEFAULTS_DIR "C:\Users\you\dv-config"`, then close cpinfo-viewer's window and
      start it again.
-3. **Check**: the How to page says which built-in rules the server loaded.
+   Containers (Docker, Podman, Gaia) read the folder whatever its owner and permissions. A native install or
+   service reads it as the account it runs as, so make it readable first: `chmod -R a+rX /path/to/dv-config`.
+3. **Check**: the How to page says which built-in rules the server loaded, or that it cannot read them.
 
 ## Settings
 

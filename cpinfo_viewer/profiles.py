@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Literal
 
 from . import config
+from . import storage
 from .config import Settings
 from .rules import xmlio
 from .rules.model import Ruleset, from_dict, to_dict, validate
@@ -73,11 +74,21 @@ class ProfileStore:
         self._con.close()
 
     # ---------- built-in ----------
-    def builtin_source(self) -> Literal["checkpoint", "starter"]:
+    def builtin_source(self) -> Literal["checkpoint", "starter", "unreadable"]:
         d = self.settings.defaults_dir
-        return "checkpoint" if d is not None and Path(d).is_dir() else "starter"
+        if d is None or not Path(d).is_dir():
+            return "starter"
+        readable = os.access(d, os.R_OK | os.X_OK) and all(os.access(f, os.R_OK) for f in Path(d).glob("*.xml"))
+        return "checkpoint" if readable else "unreadable"
+
+    def defaults_problem(self) -> str:
+        d = self.settings.defaults_dir
+        return (f"The DiagnosticsView rules folder {d} (CPV_DEFAULTS_DIR) is not readable by the server ({storage.who()}). "
+                f"Make it readable, for example `chmod -R a+rX {d}`, then restart cpinfo-viewer.")
 
     def builtin(self) -> Ruleset:
+        if self.builtin_source() == "unreadable":
+            raise PermissionError(self.defaults_problem())
         if self._builtin is None:
             starter = xmlio.load_dir(STARTER_DIR)
             if self.builtin_source() == "checkpoint":

@@ -86,8 +86,9 @@ const SECTIONS = [
     h('p', {}, 'For the systemd service (', code('deploy/install.sh'), '), add ', code('CPV_DEFAULTS_DIR=/path/to/dv-config'), ' to ', code('/etc/cpinfo-viewer.env'), '.'),
     h('p', {}, h('b', {}, 'Windows app'), ': set the variable for your account, then quit cpinfo-viewer (close its window) and start it again:'),
     pre('setx CPV_DEFAULTS_DIR "C:\\Users\\you\\dv-config"'),
+    h('p', {}, 'Containers (Docker, Podman, Gaia) read the folder whatever its owner and permissions. A native install or service reads it as the account it runs as, so make it readable first: ', code('chmod -R a+rX /path/to/dv-config'), '.'),
     h('h3', {}, '3. Check'),
-    h('p', {}, 'The line at the top of this page says which built-in rules this server loaded. Other settings (port, data folder, retention) are listed in the README.')]],
+    h('p', {}, 'The line at the top of this page says which built-in rules this server loaded, or that it cannot read them. Other settings (port, data folder, retention) are listed in the README.')]],
 ];
 
 export function render(root, ctx) {
@@ -97,6 +98,8 @@ export function render(root, ctx) {
   api.health().then((r) => {
     status.textContent = r.builtin === 'checkpoint'
       ? 'This server uses Check Point\'s DiagnosticsView XMLs as its built-in rules.'
+      : r.builtin === 'unreadable'
+      ? 'This server was given DiagnosticsView XMLs (CPV_DEFAULTS_DIR) but cannot read them. Make the folder readable (chmod -R a+rX on it) and restart; see Setup.'
       : 'This server uses the starter rules shipped with cpinfo-viewer. To use DiagnosticsView\'s own rules, see Setup.';
   }).catch(() => { status.textContent = ''; });
   body.append(h('h1', {}, 'How to use cpinfo-viewer'), status);

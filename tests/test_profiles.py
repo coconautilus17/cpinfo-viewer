@@ -225,3 +225,18 @@ def test_seeding_never_overwrites_edits(tmp_path):
     (target / "Categories.user.xml").write_text("<categories><Mine/></categories>")
     assert seed_global(bundled, target) is False
     assert "Mine" in (target / "Categories.user.xml").read_text()
+
+
+def test_unreadable_defaults_dir_is_reported_in_words_and_not_claimed(tmp_path):
+    dv = tmp_path / "dv"
+    dv.mkdir()
+    (dv / "Categories.xml").write_text('<?xml version="1.0"?><Categories/>')
+    (dv / "Categories.xml").chmod(0)
+    try:
+        s = ProfileStore(Settings(data_dir=tmp_path / "d", defaults_dir=dv))
+        assert s.builtin_source() == "unreadable"
+        with pytest.raises(PermissionError) as e:
+            s.builtin()
+        assert "chmod -R a+rX" in str(e.value) and str(dv) in str(e.value)
+    finally:
+        (dv / "Categories.xml").chmod(0o644)
