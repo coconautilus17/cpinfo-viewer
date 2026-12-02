@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import multiprocessing
 import os
-import shutil
 import sys
 import threading
 import time
@@ -15,7 +14,8 @@ import urllib.request
 import webbrowser
 from pathlib import Path
 
-from .config import GLOBAL_DIR, Settings
+from .config import Settings
+from .profiles import seed_global  # noqa: F401 - kept importable from here
 
 
 def app_home(env: dict, windows: bool) -> Path:
@@ -26,7 +26,7 @@ def app_home(env: dict, windows: bool) -> Path:
 
 def desktop_settings(env: dict, windows: bool) -> Settings:
     home = app_home(env, windows)
-    s = Settings(data_dir=home / "data", host="127.0.0.1", port=8460, global_dir=home / "global_profile")
+    s = Settings(data_dir=home / "data", host="127.0.0.1", port=4434, global_dir=home / "global_profile")
     if env.get("CPV_HOST"):
         s.host = env["CPV_HOST"]
     if env.get("CPV_PORT"):
@@ -38,17 +38,6 @@ def desktop_settings(env: dict, windows: bool) -> Settings:
     if env.get("CPV_RETENTION_DAYS"):
         s.retention_days = int(env["CPV_RETENTION_DAYS"])
     return s
-
-
-def seed_global(bundled: Path, target: Path) -> bool:
-    """Copy the shipped global profile out of the (read-only) app folder once. Never overwrites edits."""
-    if target.exists():
-        return False
-    target.mkdir(parents=True)
-    for f in Path(bundled).glob("*"):
-        if f.is_file():
-            shutil.copy2(f, target / f.name)
-    return True
 
 
 def browser_url(host: str, port: int) -> str:
@@ -75,7 +64,6 @@ def main() -> None:
             webbrowser.open(url)
         return
     settings.data_dir.mkdir(parents=True, exist_ok=True)
-    seed_global(GLOBAL_DIR, settings.global_dir)
 
     import uvicorn
 

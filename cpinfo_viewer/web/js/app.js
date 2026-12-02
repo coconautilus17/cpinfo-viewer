@@ -1,8 +1,9 @@
 import { api } from './api.js';
-import { prefs, toast } from './util.js';
+import { prefs, toast, emit } from './util.js';
 import * as library from './library.js';
 import * as viewer from './viewer.js';
 import * as categories from './categories.js';
+import * as howto from './howto.js';
 
 const SCHEMES = [['paper', 'Paper'], ['cobalt', 'Cobalt'], ['classic', 'Classic'], ['phosphor', 'Phosphor'],
   ['blueprint', 'Blueprint'], ['swiss', 'Swiss'], ['solar', 'Solar'], ['graphite', 'Graphite']];
@@ -42,7 +43,7 @@ function setupPrefs() {
   showMode();
   document.getElementById('pref-profile').onchange = (e) => {
     ctx.profile = e.target.value;
-    for (const fn of ctx.onProfileChange) fn(ctx.profile);
+    emit(ctx.onProfileChange, ctx.profile);
   };
 }
 
@@ -78,6 +79,9 @@ function route() {
   } else if (page === 'categories') {
     current = categories;
     categories.render(app, ctx);
+  } else if (page === 'howto') {
+    current = howto;
+    howto.render(app, ctx);
   } else {
     current = library;
     library.render(app, ctx);

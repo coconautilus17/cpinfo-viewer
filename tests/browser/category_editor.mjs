@@ -12,7 +12,7 @@ const ev = async (e) => { const r = (await cmd('Runtime.evaluate', { expression:
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 await cmd('Runtime.enable');
 await cmd('Emulation.setDeviceMetricsOverride', { width: 1500, height: 950, deviceScaleFactor: 1, mobile: false });
-await cmd('Page.navigate', { url: 'http://localhost:8460/#/library' }); await sleep(1500);
+await cmd('Page.navigate', { url: 'http://localhost:4434/#/library' }); await sleep(1500);
 await ev(`localStorage.setItem('cpv.prefs', JSON.stringify({ profile: 'qc-cat-test', lastEntry: '' + (process.argv[3] || '') + '' })); location.hash = '#/categories'; location.reload(); true`);
 for (let i = 0; i < 40 && !(await ev(`!!document.querySelector('.cat-list')`)); i++) await sleep(250);
 await sleep(500);
@@ -39,7 +39,7 @@ log('hand search "cpca"', await ev(`document.querySelector('.pv-suggest .pv-head
 await ev(`document.querySelector('.pv-suggest .pv-row button').click()`); await sleep(900);
 log('after Add', `${await count()}; hand rules: ` + JSON.stringify(await ev(`[...document.querySelectorAll('.members .m span:first-child')].map((s) => s.textContent)`)));
 await ev(`${btnByText('Save')}.click()`); await sleep(1200);
-const saved = await (await fetch('http://localhost:8460/api/profiles/qc-cat-test')).json();
+const saved = await (await fetch('http://localhost:4434/api/profiles/qc-cat-test')).json();
 log('saved override', saved.overrides.categories.find((c) => c.name === 'QC SIC'));
 log('page errors', errs);
 process.exit(0);

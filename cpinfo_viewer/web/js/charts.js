@@ -2,6 +2,9 @@
 const NS = 'http://www.w3.org/2000/svg';
 const PALETTE = ['var(--acc)', 'var(--ink)', '#2f7fd1', '#2f8f4e', '#b4540a', '#8a3ffc', '#d12771', '#0f9b9b', '#7a6447', '#5f6168'];
 
+// plot area inside each chart's SVG: the wheel zoom maps the pointer to a time with the same margins
+export const CHART_MARGIN = { l: 70, r: 14, t: 10, b: 24 };
+
 export function seriesColor(i, first = null) {
   return i === 0 && first ? first : PALETTE[i % PALETTE.length];
 }
@@ -41,7 +44,15 @@ export function fmtTime(t, span) {
   const d = new Date(t * 1000);
   const p = (x) => String(x).padStart(2, '0');
   const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
-  return span > 86400 ? `${p(d.getDate())}/${p(d.getMonth() + 1)} ${hm}` : (span < 600 ? `${hm}:${p(d.getSeconds())}` : hm);
+  return span >= 86400 ? `${p(d.getDate())}/${p(d.getMonth() + 1)} ${hm}` : (span < 600 ? `${hm}:${p(d.getSeconds())}` : hm);
+}
+
+// The point closest in time to t; points are sorted by time.
+export function nearest(points, t) {
+  if (!points.length) return null;
+  let lo = 0, hi = points.length - 1;
+  while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (points[mid][0] < t) lo = mid; else hi = mid; }
+  return Math.abs(points[lo][0] - t) <= Math.abs(points[hi][0] - t) ? points[lo] : points[hi];
 }
 
 function niceTicks(lo, hi, n) {
@@ -57,7 +68,7 @@ function niceTicks(lo, hi, n) {
 // Draw one chart. data = {kind, series:[{id, points:[[t,v]]}]}; opts = {start, end, unit, type, color, onZoom}
 export function drawChart(container, data, opts) {
   const W = Math.max(320, container.clientWidth), H = opts.height || 170;
-  const M = { l: 70, r: 14, t: 10, b: 24 };
+  const M = CHART_MARGIN;
   const iw = W - M.l - M.r, ih = H - M.t - M.b;
   const svg = el('svg', { width: W, height: H, class: 'chart', role: 'img', 'aria-label': opts.title || 'chart' });
   const { start, end } = opts;
@@ -131,8 +142,7 @@ export function drawChart(container, data, opts) {
     const t = tAt(x);
     const rows = [];
     for (const s of data.series) {
-      let best = null;
-      for (const p of s.points) if (best === null || Math.abs(p[0] - t) < Math.abs(best[0] - t)) best = p;
+      const best = nearest(s.points, t);
       if (best && Math.abs(best[0] - t) <= span / 20) rows.push([s.id, best[1], s.color]);
     }
     tip.replaceChildren();

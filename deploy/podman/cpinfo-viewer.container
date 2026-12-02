@@ -21,7 +21,7 @@ Network=host
 UserNS=keep-id
 # Listen on every interface, or put one LAN address here (e.g. CPV_HOST=10.1.2.3) to limit it to that network.
 Environment=CPV_HOST=0.0.0.0
-Environment=CPV_PORT=8460
+Environment=CPV_PORT=4434
 Environment=CPV_DATA_DIR=/data
 # Environment=CPV_RETENTION_DAYS=15
 # :Z relabels the folder for SELinux (RHEL, Fedora); harmless elsewhere.
@@ -30,7 +30,7 @@ Volume=%h/cpinfo-viewer-data:/data:Z
 # Volume=%h/cpinfo-viewer-dv:/defaults:ro,Z
 # Environment=CPV_DEFAULTS_DIR=/defaults
 # If CPV_HOST is one LAN address, use that address here instead of 127.0.0.1.
-HealthCmd=python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8460/api/health')"
+HealthCmd=python -c "import urllib.request;urllib.request.urlopen('http://127.0.0.1:4434/api/health')"
 HealthInterval=30s
 
 [Service]

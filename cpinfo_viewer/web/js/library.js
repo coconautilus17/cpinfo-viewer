@@ -78,18 +78,21 @@ export function render(root, ctx) {
     h('div', { class: 'muted', style: { fontSize: '13px', marginTop: '3px' } }, "Files copied into the server's inbox/ folder are imported automatically.")];
 
   async function uploadFiles(files) {
+    // one drop or file choice is one batch: every file gets the nickname and case number typed for it
+    const fields = { nickname: nick.value, case_number: caseNo.value };
+    let failed = false;
     for (const f of files) {
       const bar = h('i');
       const label = h('span', { class: 'mono', style: { fontSize: '12px' } }, `${f.name}: uploading`);
       clear(progress).append(label, h('div', { class: 'progress' }, bar));
       progress.classList.remove('hidden');
       try {
-        await api.upload(f, { nickname: nick.value, case_number: caseNo.value }, (p) => { bar.style.width = (p * 100).toFixed(0) + '%'; });
+        await api.upload(f, fields, (p) => { bar.style.width = (p * 100).toFixed(0) + '%'; });
         label.textContent = `${f.name}: uploaded, indexing`;
-        nick.value = ''; caseNo.value = '';
-      } catch (e) { label.textContent = `${f.name}: ${e.message}`; }
+      } catch (e) { label.textContent = `${f.name}: ${e.message}`; failed = true; }
       await refresh();
     }
+    if (!failed && nick.value === fields.nickname && caseNo.value === fields.case_number) { nick.value = ''; caseNo.value = ''; }
     setTimeout(() => progress.classList.add('hidden'), 3000);
   }
 

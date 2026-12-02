@@ -12,7 +12,7 @@ def main(argv: list[str] | None = None) -> None:
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("serve", help="run the web server")
     s.add_argument("--host", help="address to listen on (default 127.0.0.1; 0.0.0.0 for the whole LAN)")
-    s.add_argument("--port", type=int, help="port (default 8460)")
+    s.add_argument("--port", type=int, help="port (default 4434)")
     s.add_argument("--data-dir", type=Path, help="where cpinfos and indexes are kept (default ./data)")
     args = ap.parse_args(argv)
     settings = Settings.from_env()

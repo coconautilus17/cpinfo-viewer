@@ -1,5 +1,5 @@
 // Manual browser check: CPView core filter and legend toggles on a per-core chart (share link with a split series).
-//   node tests/browser/cpview_cores.mjs 9333 "http://localhost:8460/s/<code>" /tmp/out.png
+//   node tests/browser/cpview_cores.mjs 9333 "http://localhost:4434/s/<code>" /tmp/out.png
 const [port, url, out] = process.argv.slice(2);
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);

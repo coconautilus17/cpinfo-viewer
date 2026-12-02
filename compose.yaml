@@ -5,7 +5,7 @@ services:
     image: cpinfo-viewer:local
     restart: unless-stopped
     ports:
-      - "8460:8460"
+      - "4434:4434"
     volumes:
       - ./data:/data
       # The shared global profile, editable in the browser: saves land in the repo so they can be committed

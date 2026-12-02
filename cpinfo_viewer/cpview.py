@@ -18,6 +18,10 @@ from .rules.model import CpvCategory
 
 SQLITE_MAGIC = b"SQLite format 3\x00"
 DEFAULT_POINTS = 2000
+# Many series on one chart share a budget: each gets at least MIN_PER_SERIES buckets, and together about
+# SERIES_BUDGET charts' worth. 64 cores at full width would send ~170k points that no one can tell apart.
+MIN_PER_SERIES = 200
+SERIES_BUDGET = 8
 _REF = re.compile(r"references\s+cpview_ref_table", re.I)
 _lock = threading.Lock()
 
@@ -111,6 +115,15 @@ def _col(table: dict, name: str | None) -> dict | None:
 
 def series(db: Path, table: str, y: str, x: str = "Timestamp", identifier: str | None = None,
            start: int | None = None, end: int | None = None, points: int = DEFAULT_POINTS) -> dict:
+    """Points per series for one chart. Results are reused (the DB copy never changes): panning back,
+    reopening a tab or a close-up asks for the same window again."""
+    return _series_cached(str(db), db.stat().st_mtime, table, y, x, identifier, start, end, points)
+
+
+@lru_cache(maxsize=64)
+def _series_cached(db_s: str, _mtime: float, table: str, y: str, x: str, identifier: str | None,
+                   start: int | None, end: int | None, points: int) -> dict:
+    db = Path(db_s)
     s = _schema(db)
     t = s["tables"].get(table)
     if t is None:
@@ -131,11 +144,14 @@ def series(db: Path, table: str, y: str, x: str = "Timestamp", identifier: str |
     idsel = q(icol["name"]) if icol else "0"
     con = _connect(db)
     try:
-        n = con.execute(f'select count(*) from "{table}" where {W}', args).fetchone()[0]
+        n, ids, lo, hi = con.execute(
+            f'select count(*), {("count(distinct " + q(icol["name"]) + ")") if icol else "1"}, '
+            f'min({q(xcol["name"])}), max({q(xcol["name"])}) from "{table}" where {W}', args).fetchone()
+        ids = ids or 1
+        per = min(points, max(MIN_PER_SERIES, SERIES_BUDGET * points // ids))
         downsampled = False
-        if not text and n > 2 * points * max(1, _distinct(con, table, icol, W, args)):
-            lo, hi = con.execute(f'select min({q(xcol["name"])}), max({q(xcol["name"])}) from "{table}" where {W}', args).fetchone()
-            width = max(1, (hi - lo) // points + 1)
+        if not text and n > 2 * per * ids:
+            width = max(1, (hi - lo) // per + 1)
             rows = con.execute(
                 f'select {idsel}, ({q(xcol["name"])} - ?) / ? as b, min({q(xcol["name"])}), max({q(xcol["name"])}), '
                 f'min({q(ycol["name"])}), max({q(ycol["name"])}) from "{table}" where {W} group by 1, 2 order by 1, 2',
@@ -169,12 +185,6 @@ def series(db: Path, table: str, y: str, x: str = "Timestamp", identifier: str |
     out.sort(key=lambda s_: _natural(s_["id"]))
     return {"table": table, "y": y, "x": x, "identifier": identifier, "kind": "text" if text else "number",
             "downsampled": downsampled, "series": out}
-
-
-def _distinct(con, table, icol, W, args) -> int:
-    if not icol:
-        return 1
-    return con.execute(f'select count(distinct "{icol["name"]}") from "{table}" where {W}', args).fetchone()[0] or 1
 
 
 def _natural(s: str):

@@ -10,7 +10,7 @@ from pathlib import Path
 T0 = 1_795_729_140
 
 
-def make_cpview(path: Path, samples: int = 120, step: int = 60) -> Path:
+def make_cpview(path: Path, samples: int = 120, step: int = 60, cpus: int = 2) -> Path:
     path.unlink(missing_ok=True)
     con = sqlite3.connect(path)
     con.executescript("""
@@ -31,7 +31,7 @@ def make_cpview(path: Path, samples: int = 120, step: int = 60) -> Path:
     for i in range(samples):
         t = T0 + i * step
         con.execute("insert into VALID values (?)", (t,))
-        for cpu in range(2):
+        for cpu in range(cpus):
             u = int(20 + 15 * math.sin(i / 7 + cpu) + (60 if 40 <= i < 45 and cpu == 0 else 0))
             con.execute("insert into UM_STAT_UM_CPU_UM_CPU_ORDERED_TABLE values (?,?,?,?,?,?,?)",
                         (t, cpu, u, u // 2, u // 2, 100 - u, 0))

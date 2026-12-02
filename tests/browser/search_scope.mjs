@@ -1,5 +1,5 @@
 // Manual browser check: the search-scope checkbox (label, disabled state, placeholder, hit counts).
-//   node tests/browser/search_scope.mjs 9333 "http://localhost:8460/s/<code>?theme=panes"
+//   node tests/browser/search_scope.mjs 9333 "http://localhost:4434/s/<code>?theme=panes"
 const [port, url] = process.argv.slice(2);
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);

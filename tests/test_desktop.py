@@ -9,7 +9,7 @@ def test_settings_use_local_app_data_on_windows(tmp_path):
     s = desktop.desktop_settings(env, windows=True)
     base = tmp_path / "AppData" / "Local" / "cpinfo-viewer"
     assert s.data_dir == base / "data" and s.global_dir == base / "global_profile"
-    assert s.host == "127.0.0.1" and s.port == 8460     # this computer only, unless told otherwise
+    assert s.host == "127.0.0.1" and s.port == 4434     # this computer only, unless told otherwise
 
 
 def test_settings_elsewhere_and_overrides(tmp_path):
@@ -41,5 +41,5 @@ def test_already_running_detects_nothing_on_a_free_port():
 
 
 def test_browser_url_uses_localhost_for_wildcard_host():
-    assert desktop.browser_url("0.0.0.0", 8460) == "http://127.0.0.1:8460/"
+    assert desktop.browser_url("0.0.0.0", 4434) == "http://127.0.0.1:4434/"
     assert desktop.browser_url("10.1.2.3", 9000) == "http://10.1.2.3:9000/"

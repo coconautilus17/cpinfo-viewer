@@ -22,7 +22,7 @@ def _default_defaults_dir() -> Path | None:
 class Settings:
     data_dir: Path
     host: str = "127.0.0.1"
-    port: int = 8460
+    port: int = 4434
     max_upload_bytes: int = 4 * 1024**3
     max_ratio: int = 50
     defaults_dir: Path | None = field(default_factory=_default_defaults_dir)
@@ -38,7 +38,7 @@ class Settings:
         return cls(
             data_dir=Path(e.get("CPV_DATA_DIR", "./data")).expanduser(),
             host=e.get("CPV_HOST", "127.0.0.1"),
-            port=int(e.get("CPV_PORT", "8460")),
+            port=int(e.get("CPV_PORT", "4434")),
             max_upload_bytes=int(e.get("CPV_MAX_UPLOAD_BYTES", str(4 * 1024**3))),
             max_ratio=int(e.get("CPV_MAX_RATIO", "50")),
             defaults_dir=Path(dd).expanduser() if dd else _default_defaults_dir(),

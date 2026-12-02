@@ -28,6 +28,12 @@ export function put(el, ...kids) {
 
 export function clear(el) { while (el.firstChild) el.removeChild(el.firstChild); return el; }
 
+// Call every listener registered before this call. Iterates a copy: a listener that registers another one
+// (a page re-rendering itself) would otherwise be visited by the same loop, forever.
+export function emit(listeners, ...args) {
+  for (const fn of [...listeners]) fn(...args);
+}
+
 export function debounce(fn, ms) {
   let t;
   return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); };

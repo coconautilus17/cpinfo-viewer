@@ -11,7 +11,7 @@ const ev = async (e) => { const r = (await cmd('Runtime.evaluate', { expression:
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const size = async (w) => { await cmd('Emulation.setDeviceMetricsOverride', { width: w, height: 900, deviceScaleFactor: 1, mobile: false }); await sleep(300); };
 await cmd('Runtime.enable'); await size(1440);
-await cmd('Page.navigate', { url: `http://localhost:8460/?theme=${theme}#/library` });
+await cmd('Page.navigate', { url: `http://localhost:4434/?theme=${theme}#/library` });
 for (let i = 0; i < 40 && !(await ev(`document.querySelectorAll('.lib .status').length >= 4`)); i++) await sleep(250);
 const res = [];
 const check = (name, ok, info = '') => res.push(`${ok ? 'PASS' : 'FAIL'} ${name}${ok ? '' : '  ' + JSON.stringify(info)}`);

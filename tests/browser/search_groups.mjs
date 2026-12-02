@@ -1,5 +1,5 @@
 // Manual browser check: search results in two groups (file name matches, files containing it).
-//   node tests/browser/search_groups.mjs 9333 "http://localhost:8460/s/<code>?theme=panes" cpm
+//   node tests/browser/search_groups.mjs 9333 "http://localhost:4434/s/<code>?theme=panes" cpm
 const [port, url, q = 'cpm'] = process.argv.slice(2);
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);

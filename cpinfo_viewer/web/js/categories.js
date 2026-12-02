@@ -7,11 +7,13 @@ let C = null;
 
 export function destroy() { C = null; }
 
+function reload() { if (C) render(clear(C.mount), C.ctx); }
+
 export async function render(root, ctx) {
-  C = { ctx, prof: null, base: null, sel: null, entries: [], previewEntry: prefs.get().lastEntry || '' };
+  C = { ctx, prof: null, base: null, sel: null, entries: [], previewEntry: prefs.get().lastEntry || '', mount: root };
   const c = C;
   root.append(h('div', { class: 'empty' }, 'Loading profile...'));
-  ctx.onProfileChange.add(() => render(clear(root), ctx));
+  ctx.onProfileChange.add(reload);   // the same function every time, so re-renders never stack up listeners
   try {
     [c.prof, c.base, c.entries] = await Promise.all([api.profile(ctx.profile), api.profile('default'), api.entries()]);
   } catch (e) { clear(root).append(h('div', { class: 'empty' }, e.message)); return; }

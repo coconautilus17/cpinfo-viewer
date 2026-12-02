@@ -14,6 +14,7 @@ import io
 import json
 import os
 import re
+import shutil
 import sqlite3
 import threading
 import zipfile
@@ -21,6 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+from . import config
 from .config import Settings
 from .rules import xmlio
 from .rules.model import Ruleset, from_dict, to_dict, validate
@@ -35,10 +37,28 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def seed_global(bundled: Path, target: Path) -> bool:
+    """Copy the shipped global profile into `target` when it is missing or empty (a fresh data folder, volume
+    or bind mount). Never overwrites: once it has files, they are the users' edits."""
+    if target.exists() and any(target.iterdir()):
+        return False
+    target.mkdir(parents=True, exist_ok=True)
+    for f in Path(bundled).glob("*"):
+        if f.is_file():
+            shutil.copy2(f, target / f.name)
+    return True
+
+
 class ProfileStore:
     def __init__(self, settings: Settings):
         self.settings = settings
         settings.data_dir.mkdir(parents=True, exist_ok=True)
+        g = Path(settings.global_dir)
+        if g.resolve() != config.GLOBAL_DIR.resolve():
+            try:
+                seed_global(config.GLOBAL_DIR, g)
+            except OSError:
+                pass   # an unwritable folder stays as it is; the profile then shows read-only with the reason
         self._lock = threading.RLock()
         self._con = sqlite3.connect(settings.data_dir / "library.db", check_same_thread=False)
         self._con.executescript(

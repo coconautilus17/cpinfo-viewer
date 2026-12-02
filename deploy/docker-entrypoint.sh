@@ -15,6 +15,14 @@ if [ "$(id -u)" = 0 ]; then
     echo "cpinfo-viewer: /data has files owned by another account; giving them to $uid:$gid" >&2
     chown -R "$uid:$gid" /data
   fi
+  # The global profile folder: a mount owned by root (a clone made with sudo, a copy from another machine) would
+  # leave the shared profile read-only in the browser. Hand it to the same account, as for /data.
+  g=${CPV_GLOBAL_DIR:-}
+  if [ -n "$g" ] && [ -d "$g" ] && ! setpriv --reuid="$uid" --regid="$gid" --clear-groups sh -c \
+      '[ -w "$1" ] || exit 1; for f in "$1"/*; do [ ! -e "$f" ] || [ -w "$f" ] || exit 1; done' _ "$g"; then
+    echo "cpinfo-viewer: the global profile folder $g is not writable by $uid:$gid; giving it to that account" >&2
+    chown -R "$uid:$gid" "$g" || echo "cpinfo-viewer: could not change $g; the global profile stays read-only" >&2
+  fi
   exec setpriv --reuid="$uid" --regid="$gid" --clear-groups env HOME=/data "$@"
 fi
 exec "$@"

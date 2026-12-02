@@ -629,7 +629,7 @@ async function activate(i) {
     return;
   }
   if (t.kind === 'cpview') {
-    clear(s.el.toolbar).append(h('span', { class: 'path' }, 'CPView history: presets and explorer on the left; drag on a chart to zoom, double-click to reset.'));
+    clear(s.el.toolbar).append(h('span', { class: 'path' }, 'CPView history: presets and explorer on the left. Pick a time window at the top; on a chart drag to zoom, Ctrl+wheel to zoom, Shift+wheel to move in time, ⤢ for a close-up.'));
     cpviewView(s.el.content, s.id, s.ctx.profile, t.cpv, () => {}).then((stop) => { s.cpvStop = stop; });
     return;
   }

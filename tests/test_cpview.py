@@ -73,6 +73,21 @@ def test_downsampling_keeps_extremes(tmp_path):
     assert min(p[1] for p in pts) == min(p[1] for p in full["series"][0]["points"])
 
 
+def test_many_series_share_one_point_budget(tmp_path):
+    # 64 cores at full width would send 64 x 2 x points; the chart cannot show that many lines' detail anyway
+    big = make_cpview(tmp_path / "cores.db", samples=3000, cpus=64)
+    r = cpview.series(big, "UM_STAT_UM_CPU_UM_CPU_ORDERED_TABLE", "cpu_usage", identifier="name_of_cpu", points=800)
+    assert len(r["series"]) == 64 and r["downsampled"] is True
+    assert sum(len(s["points"]) for s in r["series"]) <= 64 * 2 * cpview.MIN_PER_SERIES
+    assert max(p[1] for p in r["series"][0]["points"]) >= 75   # cpu 0's spike survives the coarser buckets
+
+
+def test_series_results_are_reused(db):
+    a = cpview.series(db, "UM_STAT_UM_MEMORY", "real_used", start=T0, end=T0 + 600)
+    b = cpview.series(db, "UM_STAT_UM_MEMORY", "real_used", start=T0, end=T0 + 600)
+    assert a is b
+
+
 def test_bad_table_or_column_rejected(db):
     with pytest.raises(KeyError):
         cpview.series(db, "nope", "x")

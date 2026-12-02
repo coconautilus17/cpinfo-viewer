@@ -1,5 +1,5 @@
 // Manual browser check: replays clicks/ticks in the Columns theme and prints each column, the tabs and every click target.
-//   node tests/browser/columns.mjs 9333 "http://localhost:8460/s/<code>?theme=columns" '[[0,"Health",1],[1,"Interfaces"],[2,"ethtool"],[1,"Disk and storage"]]'  (third item 1 = click the tick circle)
+//   node tests/browser/columns.mjs 9333 "http://localhost:4434/s/<code>?theme=columns" '[[0,"Health",1],[1,"Interfaces"],[2,"ethtool"],[1,"Disk and storage"]]'  (third item 1 = click the tick circle)
 const [port, url] = process.argv.slice(2);
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
 const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);

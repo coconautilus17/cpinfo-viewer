@@ -11,7 +11,7 @@ const ev = async (e) => (await cmd('Runtime.evaluate', { expression: e, returnBy
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 await cmd('Runtime.enable');
 await cmd('Emulation.setDeviceMetricsOverride', { width: 1500, height: 900, deviceScaleFactor: 1, mobile: false });
-await cmd('Page.navigate', { url: 'http://localhost:8460/#/library' }); await sleep(1200);
+await cmd('Page.navigate', { url: 'http://localhost:4434/#/library' }); await sleep(1200);
 // a browser still set to the old personal profile
 await ev(`localStorage.setItem('cpv.prefs', JSON.stringify({ profile: 'alice' })); location.hash = '#/categories'; location.reload(); true`);
 await sleep(2500);

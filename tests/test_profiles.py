@@ -198,3 +198,30 @@ def test_global_keeps_override_flags(gstore):
                                              Category("Upgrade", hidden=True)]))
     assert [(c.name, c.replace, c.hidden) for c in store.overrides("global").categories] == \
         [("Memory", True, False), ("Upgrade", False, True)]
+
+
+def test_global_folder_outside_the_app_is_seeded_with_the_shipped_profile(tmp_path):
+    # a container or install that keeps the global profile in its data folder starts from the shipped rules,
+    # including when the folder exists but is empty (a fresh volume or bind mount)
+    from cpinfo_viewer import config
+    GLOBAL_DIR = config.GLOBAL_DIR   # the shipped folder (a temp copy in tests)
+    (GLOBAL_DIR / "Categories.user.xml").write_text('<?xml version="1.0"?><Categories/>')
+    target = tmp_path / "d" / "global_profile"
+    target.mkdir(parents=True)
+    s = ProfileStore(Settings(data_dir=tmp_path / "d", defaults_dir=None, global_dir=target))
+    shipped = sorted(p.name for p in GLOBAL_DIR.glob("*.user.xml"))
+    assert shipped and sorted(p.name for p in target.glob("*.user.xml")) == shipped
+    assert s.readonly("global") is False
+
+
+def test_seeding_never_overwrites_edits(tmp_path):
+    from cpinfo_viewer.profiles import seed_global
+    bundled = tmp_path / "bundled"
+    bundled.mkdir()
+    (bundled / "Categories.user.xml").write_text("<categories/>")
+    target = tmp_path / "g"
+    target.mkdir()
+    assert seed_global(bundled, target) is True
+    (target / "Categories.user.xml").write_text("<categories><Mine/></categories>")
+    assert seed_global(bundled, target) is False
+    assert "Mine" in (target / "Categories.user.xml").read_text()

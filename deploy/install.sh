@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install or update cpinfo-viewer as a systemd service (Ubuntu 22.04+/Debian 12+).
 # Run from a checkout:  sudo ./deploy/install.sh     Re-run after `git pull` to update.
-# LAN only: never expose port 8460 to the internet. cpinfo files are customer data.
+# LAN only: never expose port 4434 to the internet. cpinfo files are customer data.
 set -euo pipefail
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -9,7 +9,7 @@ APP=/opt/cpinfo-viewer
 DATA=${CPV_DATA_DIR:-/srv/cpinfo-viewer}
 ENVF=/etc/cpinfo-viewer.env
 GLOBAL="$DATA/global_profile"
-PORT=${CPV_PORT:-8460}
+PORT=${CPV_PORT:-4434}
 
 [[ $EUID -eq 0 ]] || { echo "Run with sudo: sudo $0" >&2; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is required (apt install python3)" >&2; exit 1; }

@@ -1,6 +1,6 @@
 // Manual browser check (needs a running server and headless Chrome with --remote-debugging-port):
 //   chrome --headless=new --remote-debugging-port=9333 --user-data-dir=/tmp/x about:blank &
-//   node tests/browser/panes.mjs 9333 "http://localhost:8460/s/<share code with a policy tab>?theme=panes"
+//   node tests/browser/panes.mjs 9333 "http://localhost:4434/s/<share code with a policy tab>?theme=panes"
 // Drive headless Chrome over CDP: drag splitters, resize the window, check sizes follow.
 const [port, url] = process.argv.slice(2);
 const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
