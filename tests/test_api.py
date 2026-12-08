@@ -42,7 +42,7 @@ def _sid(client, eid, name):
 
 
 def test_health(client):
-    assert client.get("/api/health").json() == {"ok": True, "builtin": "starter", "storage": []}
+    assert client.get("/api/health").json() == {"ok": True, "builtin": "starter", "storage": [], "incidents": []}
 
 
 def test_index_html_served(client):
@@ -287,6 +287,38 @@ def test_policy_absent(client, modern_info):
     assert client.get(f"/api/entries/{e['id']}/policy").json() == {"available": False}
 
 
+def test_topology_endpoint(client, tmp_path):
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+    from make_synthetic import make_topology_info
+    e = _upload(client, make_topology_info(tmp_path))
+    t = client.get(f"/api/entries/{e['id']}/topology").json()
+    assert t["available"] is True and t["kind"] == "management" and t["this"] == "sandbox-lab-gaia"
+    assert {"lab-cluster", "lab-gw", "lab-gw2"} <= {n["id"] for n in t["nodes"]}
+    assert "/opt/CPsuite-R82/fw1/conf/objects_5_0.C" in t["sources"]
+
+
+def test_objects_file_parsed_once_for_policy_and_topology(client, tmp_path, monkeypatch):
+    import sys as _sys
+    from cpinfo_viewer import policy as _policy
+    _sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+    from make_synthetic import make_topology_info
+    e = _upload(client, make_topology_info(tmp_path))
+    real, seen = _policy.parse_c, []
+    import cpinfo_viewer.topology.sources as _topology
+    count = lambda text: seen.append("network_objects" in text) or real(text)   # noqa: E731
+    monkeypatch.setattr(_policy, "parse_c", count)
+    monkeypatch.setattr(_topology, "parse_c", count)
+    assert client.get(f"/api/entries/{e['id']}/policy").json()["available"] is True
+    assert client.get(f"/api/entries/{e['id']}/topology").json()["available"] is True
+    assert seen.count(True) == 1
+
+
+def test_topology_absent(client, modern_info):
+    e = _upload(client, modern_info)
+    assert client.get(f"/api/entries/{e['id']}/topology").json() == {"available": False}
+
+
 def test_frontend_files_always_revalidated(client):
     # browsers must re-check JS/CSS on every load, or a deploy keeps running old modules
     for path in ("/", "/js/viewer.js", "/app.css"):
@@ -305,6 +337,22 @@ def test_category_preview_lists_exclusions(client, modern_info):
     assert [(x["name"], x["why"]) for x in r["excluded"]] == [("ethtool eth1", "name: ethtool")]
 
 
+def test_category_preview_raw_regex_member(client, modern_info):
+    # the Categories editor's Regex mode previews a typed pattern through this endpoint, so it matches exactly like a saved rule
+    e = _upload(client, modern_info)
+    body = {"name": "x", "members": [{"name": r"^ethtool eth\d$", "regex": True}], "auto": None, "exclude": []}
+    r = client.post(f"/api/entries/{e['id']}/categories/preview", json=body).json()
+    assert sorted(r["names"][str(i)] for i in r["ids"]) == ["ethtool eth0", "ethtool eth1"]
+    assert set(r["why"].values()) == {r"regex: ^ethtool eth\d$"}
+
+
+def test_category_preview_invalid_regex_is_400(client, modern_info):
+    e = _upload(client, modern_info)
+    body = {"name": "x", "members": [{"name": "eth(", "regex": True}], "auto": None, "exclude": []}
+    r = client.post(f"/api/entries/{e['id']}/categories/preview", json=body)
+    assert r.status_code == 400 and "invalid regex" in r.json()["error"]
+
+
 def test_global_profile_api(client):
     g = client.get("/api/profiles/global").json()
     assert g["readonly"] is False and g["shared"] is True
@@ -321,3 +369,482 @@ def test_keep_pin_and_settings(client, modern_info):
     assert client.get(f"/api/entries/{e['id']}").json()["expires_at"]
     r = client.patch(f"/api/entries/{e['id']}", json={"keep": True}).json()
     assert r["keep"] is True and r["expires_at"] is None
+
+
+def test_bodies_are_typed_and_errors_say_which_field(client, modern_info):
+    e = _upload(client, modern_info)
+    r = client.post(f"/api/entries/{e['id']}/categories/preview", json={"members": []})
+    assert r.status_code == 422 and r.json()["error"].startswith("body.name: Field required")
+    r = client.patch(f"/api/entries/{e['id']}", json={"keep": "not-a-bool"})
+    assert r.status_code == 422 and "keep" in r.json()["error"]
+    r = client.patch(f"/api/entries/{e['id']}", json={"note": "n1"}).json()
+    assert r["note"] == "n1" and r["nickname"] == e["nickname"]          # only the fields sent change
+    assert client.post("/api/profiles", json={}).status_code == 422
+    assert client.post("/api/shares", json={"entry": "nope"}).status_code == 404
+
+
+def test_openapi_documents_every_endpoint(client):
+    spec = client.get("/api/openapi.json").json()
+    no_body = {("post", "/api/entries/{eid}/reindex"), ("post", "/api/profiles/{name}/cpview-starter"), ("post", "/api/entries/{eid}/full-index"),
+               ("post", "/api/profiles/{name}/restore/{version}"), ("post", "/api/entries/{eid}/vs/{vsid}/detach")}
+    for path, ops in spec["paths"].items():
+        for m, op in ops.items():
+            assert op.get("description"), f"{m} {path} has no description"
+            assert op.get("tags") and op["tags"][0] != "default", f"{m} {path} has no tag"
+            if m in ("post", "put", "patch") and (m, path) not in no_body:
+                assert "requestBody" in op, f"{m} {path} does not describe its body"
+    assert "/s/{code}" not in spec["paths"]
+    body = spec["paths"]["/api/profiles/{name}/categories/{category}"]["put"]["requestBody"]
+    assert body["content"]["application/json"]["schema"]["$ref"].endswith("/Category")
+
+
+def test_api_md_covers_every_endpoint(client):
+    doc = (Path(__file__).resolve().parents[1] / "docs" / "api.md").read_text()
+    spec = client.get("/api/openapi.json").json()
+    missing = [f"{m.upper()} {p}" for p, ops in spec["paths"].items() for m in ops if f"{m.upper()} {p}" not in doc]
+    assert not missing, f"docs/api.md does not mention: {missing}"
+
+
+def test_category_endpoints_and_base_version(client, modern_info):
+    p = client.get("/api/profiles/global").json()
+    v0 = p["version"]
+    cat = {"name": "Eth", "members": [{"name": r"^ethtool eth\d$", "regex": True}], "replace": True}
+    r = client.put("/api/profiles/global/categories/Eth", params={"base_version": v0}, json=cat)
+    assert r.status_code == 200 and r.json()["version"] == v0 + 1
+    stale = client.put("/api/profiles/global/categories/Eth", params={"base_version": v0}, json=cat)
+    assert stale.status_code == 409 and "saved by someone else" in stale.json()["error"]
+    got = client.get("/api/profiles/global/categories/Eth").json()
+    assert got["override"]["members"][0]["regex"] is True and got["effective"]["name"] == "Eth"
+    e = _upload(client, modern_info)
+    ids = client.get(f"/api/entries/{e['id']}/categories", params={"profile": "global"}).json()["Eth"]
+    assert len(ids) == 2
+    assert client.put("/api/profiles/global/categories/Eth", json={**cat, "name": "Eth2"}).status_code == 200
+    names = [c["name"] for c in client.get("/api/profiles/global").json()["overrides"]["categories"]]
+    assert "Eth2" in names and "Eth" not in names
+    assert client.delete("/api/profiles/global/categories/Eth2").status_code == 200
+    assert client.delete("/api/profiles/global/categories/Eth2").status_code == 404
+    bad = client.put("/api/profiles/global/categories/X", json={"name": "X", "members": [{"name": "(", "regex": True}]})
+    assert bad.status_code == 400 and "invalid regex" in bad.json()["error"]
+    assert client.put("/api/profiles/default/categories/X", json={"name": "X"}).status_code == 403
+
+
+def test_regex_search(client, modern_info):
+    e = _upload(client, modern_info)
+    url = f"/api/entries/{e['id']}/search"
+    word = client.get(url, params={"q": "synthetic-gw", "mode": "contains"}).json()["hits"]
+    rx = client.get(url, params={"q": r"synthetic-g\w", "mode": "regex"}).json()
+    assert [(h["section_id"], h["line"]) for h in rx["hits"]] == [(h["section_id"], h["line"]) for h in word]
+    assert all(h["section"] and "\x02" in h["snippet"] for h in rx["hits"])
+    # case-sensitive unless (?i); anchors apply per line
+    assert client.get(url, params={"q": "SYNTHETIC-GW", "mode": "regex"}).json()["hits"] == []
+    assert len(client.get(url, params={"q": "(?i)SYNTHETIC-GW", "mode": "regex"}).json()["hits"]) == len(word)
+    anchored = client.get(url, params={"q": "^synthetic-gw", "mode": "regex"}).json()["hits"]
+    assert anchored and all(h["snippet"].startswith("\x02synthetic-gw") for h in anchored)
+    bad = client.get(url, params={"q": "(", "mode": "regex"})
+    assert bad.status_code == 400 and "invalid regex" in bad.json()["error"]
+    assert client.get(url, params={"q": "x", "mode": "fuzzy"}).status_code == 400
+
+
+def test_search_across_entries(client, modern_info, modern_gz):
+    a = _upload(client, modern_info, nickname="one")
+    b = _upload(client, modern_gz, nickname="two")
+    r = client.get("/api/search", params={"q": "synthetic-gw", "mode": "contains"}).json()["results"]
+    assert {x["entry"] for x in r} == {a["id"], b["id"]}
+    assert all(x["hits"] and "error" not in x for x in r)
+    one = client.get("/api/search", params={"q": "synthetic-gw", "entries": a["id"], "limit": 1}).json()["results"]
+    assert len(one) == 1 and one[0]["nickname"] == "one" and len(one[0]["hits"]) == 1 and one[0]["truncated"]
+    r = client.get("/api/search", params={"q": "synthetic-gw", "category": "No such"}).json()["results"]
+    assert all(x["error"].startswith("No category named") for x in r)
+    assert client.get("/api/search", params={"q": "x", "entries": "nope"}).status_code == 404
+
+
+def test_general_info_hidden_lines(client, modern_info):
+    e = _upload(client, modern_info)
+    url = f"/api/entries/{e['id']}/general-info"
+    labels = lambda **p: [r[0] for r in client.get(url, params={"profile": "global", **p}).json()["Device"]]
+    assert "Version" in labels()
+    v = client.get("/api/profiles/global").json()["version"]
+    r = client.put("/api/profiles/global/general-info/hidden", params={"base_version": v},
+                   json={"tab": "Device", "label": "Version", "hidden": True})
+    assert r.status_code == 200 and r.json()["version"] == v + 1
+    assert "Version" not in labels()
+    rows = client.get(url, params={"profile": "global", "include_hidden": True}).json()["Device"]
+    assert ["Version", "R82 - Build 777", True] in rows
+    stale = client.put("/api/profiles/global/general-info/hidden", params={"base_version": v},
+                       json={"tab": "Device", "label": "Version", "hidden": False})
+    assert stale.status_code == 409
+    client.put("/api/profiles/global/general-info/hidden", json={"tab": "Device", "label": "Version", "hidden": False})
+    assert "Version" in labels()
+    assert client.put("/api/profiles/default/general-info/hidden",
+                      json={"tab": "Device", "label": "Version", "hidden": True}).status_code == 403
+
+
+def test_user_defined_cpview_sections(client, modern_info, tmp_path):
+    t, _gz = _tar_with_cpview(tmp_path, modern_info)
+    e = _upload(client, t)
+    url = f"/api/entries/{e['id']}/cpview"
+    mine = {"name": "Mine", "series": [
+        {"name": "CPU per core", "table": "UM_STAT_UM_CPU_UM_CPU_ORDERED_TABLE", "axis_y": "cpu_usage", "identifier": "name_of_cpu"},
+        {"name": "Gone", "table": "no_such_table", "axis_y": "x"}]}
+    v = client.get("/api/profiles/global").json()["version"]
+    r = client.put("/api/profiles/global/cpview/Mine", params={"base_version": v}, json=mine)
+    assert r.status_code == 200 and r.json()["version"] == v + 1
+    presets = {p["name"]: p for p in client.get(url, params={"profile": "global"}).json()["presets"]}
+    assert presets["Mine"]["user"] is True and [s["name"] for s in presets["Mine"]["series"]] == ["CPU per core"]
+    assert presets["Performance"]["user"] is False
+    assert client.get("/api/profiles/global/cpview/Mine").json()["section"]["series"][1]["name"] == "Gone"
+    # rename, refuse a predefined name and an empty section, delete
+    assert client.put("/api/profiles/global/cpview/Mine", json={**mine, "name": "Mine 2"}).status_code == 200
+    names = [c["name"] for c in client.get("/api/profiles/global").json()["overrides"]["cpview"]]
+    assert "Mine 2" in names and "Mine" not in names
+    assert client.put("/api/profiles/global/cpview/Performance", json={**mine, "name": "Performance"}).status_code == 400
+    assert client.put("/api/profiles/global/cpview/E", json={"name": "E", "series": []}).status_code == 400
+    assert client.delete("/api/profiles/global/cpview/Mine 2").status_code == 200
+    assert client.delete("/api/profiles/global/cpview/Mine 2").status_code == 404
+    assert client.put("/api/profiles/default/cpview/X", json=mine).status_code == 403
+
+
+def test_cpview_starter_sections(client):
+    from cpinfo_viewer.profiles import starter_cpview
+    starter = [c.name for c in starter_cpview()]
+    names = lambda: [c["name"] for c in client.get("/api/profiles/global").json()["overrides"]["cpview"]]  # noqa: E731
+    r = client.post("/api/profiles/global/cpview-starter")          # the test's global profile starts empty
+    assert r.status_code == 200 and r.json()["restored"] == starter and names() == starter
+    assert client.post("/api/profiles/global/cpview-starter").json()["restored"] == []
+    # an edit keeps the section's place
+    sec = client.get(f"/api/profiles/global/cpview/{starter[3]}").json()["section"]
+    sec["series"] = sec["series"][:1]
+    assert client.put(f"/api/profiles/global/cpview/{starter[3]}", json=sec).status_code == 200
+    assert names() == starter
+    # deleted ones come back (at the end); the edited one is left as it is
+    for n in starter[:2]:
+        assert client.delete(f"/api/profiles/global/cpview/{n}").status_code == 200
+    assert client.post("/api/profiles/global/cpview-starter").json()["restored"] == starter[:2]
+    assert names() == starter[2:] + starter[:2]
+    assert len(client.get(f"/api/profiles/global/cpview/{starter[3]}").json()["section"]["series"]) == 1
+    assert client.post("/api/profiles/default/cpview-starter").status_code == 403
+
+
+def test_shipped_cpview_sections_are_user_defined_and_valid():
+    from cpinfo_viewer.profiles import starter_cpview
+    from cpinfo_viewer.rules import xmlio
+    shipped = Path(__file__).resolve().parents[1] / "cpinfo_viewer" / "global_profile"
+    secs = xmlio.load_overrides_dir(shipped).cpview + starter_cpview()
+    starter = {c.name for c in xmlio.load_dir(Path(__file__).resolve().parents[1] / "cpinfo_viewer" / "starter_profile").cpview}
+    assert len(secs) >= 6 and not starter & {c.name for c in secs}      # none collides with a predefined name
+    for c in secs:
+        assert c.series and len({s.name for s in c.series}) == len(c.series), c.name
+        assert all(s.table and s.axis_y and s.axis_x == "Timestamp" for s in c.series), c.name
+
+
+def test_full_index_endpoints(client, modern_info):
+    import time as _t
+    e = _upload(client, modern_info)
+    url = f"/api/entries/{e['id']}"
+    queries = [("licyser", "contains"), (r"synthetic-g\w", "regex"), ("(?i)SYNTHETIC", "regex")]
+    before = [client.get(url + "/search", params={"q": q, "mode": m}).json()["hits"] for q, m in queries]
+    r = client.post(url + "/full-index")
+    assert r.status_code == 202 and r.json()["full_status"] in ("building", "ready")
+    for _ in range(600):
+        e = client.get(url).json()
+        if e["full_status"] != "building":
+            break
+        _t.sleep(0.05)
+    assert e["full_status"] == "ready" and e["full_bytes"] > 0
+    after = [client.get(url + "/search", params={"q": q, "mode": m}).json()["hits"] for q, m in queries]
+    assert after == before and all(before)
+    cross = client.get("/api/search", params={"q": "licyser", "mode": "contains"}).json()["results"]
+    assert cross[0]["hits"] == before[0]
+    r = client.delete(url + "/full-index")
+    assert r.status_code == 200 and r.json()["full_status"] == "" and r.json()["full_bytes"] == 0
+    assert [client.get(url + "/search", params={"q": q, "mode": m}).json()["hits"] for q, m in queries] == before
+    assert client.post("/api/entries/nope/full-index").status_code == 404
+
+
+def test_copy_any_profile_takes_every_part(client):
+    from cpinfo_viewer.profiles import starter_cpview
+    client.post("/api/profiles", json={"name": "a"})
+    sec = {"name": "Only CPView", "series": [{"name": "s", "table": "t", "axis_y": "y"}]}
+    assert client.put("/api/profiles/a/cpview/Only CPView", json=sec).status_code == 200
+    # a profile holding only CPView sections (this used to copy as empty)
+    assert client.post("/api/profiles", json={"name": "b", "copy_from": "a"}).status_code == 201
+    assert [c["name"] for c in client.get("/api/profiles/b").json()["overrides"]["cpview"]] == ["Only CPView"]
+    # copy global, and a copy of a copy; they are independent afterwards
+    client.post("/api/profiles/global/cpview-starter")
+    assert client.post("/api/profiles", json={"name": "g", "copy_from": "global"}).status_code == 201
+    assert len(client.get("/api/profiles/g").json()["overrides"]["cpview"]) == len(starter_cpview())
+    client.delete("/api/profiles/a/cpview/Only CPView")
+    assert client.get("/api/profiles/b").json()["overrides"]["cpview"]
+    assert client.post("/api/profiles", json={"name": "c", "copy_from": "nope"}).status_code == 404
+
+
+def _sme_tgz(members=(("opt/CPrt-R82/log/RFL.log", b"2026-12-07 RFL_MARKER started\n"),)):
+    import tarfile
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        for name, data in members:
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+    return buf.getvalue()
+
+
+def _wait_ready(client, eid):
+    for _ in range(600):
+        e = client.get(f"/api/entries/{eid}").json()
+        if e["status"] == "failed" or (e["status"] == "ready" and e["search_status"] in ("ready", "failed", "n/a")):
+            return e
+        time.sleep(0.05)
+    raise AssertionError("indexing timed out")
+
+
+def _hit_names(client, eid, q):
+    return [h["section"] for h in client.get(f"/api/entries/{eid}/search", params={"q": q, "mode": "contains"}).json()["hits"]]
+
+
+def test_attach_smecollect(client, modern_gz):
+    e = _upload(client, modern_gz)
+    r = client.post(f"/api/entries/{e['id']}/attachments", params={"filename": "AllSmartEvent.out.tgz"},
+                    content=_sme_tgz())
+    assert r.status_code == 201, r.text
+    e = _wait_ready(client, e["id"])
+    assert e["status"] == "ready"
+    a = e["attachments"]
+    assert [(x["kind"], x["n"], x["name"], x["files"]) for x in a] == [("smecollect", 1, "AllSmartEvent.out.tgz", 1)]
+    assert _hit_names(client, e["id"], "RFL_MARKER") == ["/SmartEventCollectLogs/opt/CPrt-R82/log/RFL.log"]
+
+
+def test_attach_absolute_member_names(client, modern_gz):
+    # the real AllSmartEvent.out.tgz is made with tar -P: /opt/CPrt-R82/... member names
+    e = _upload(client, modern_gz)
+    r = client.post(f"/api/entries/{e['id']}/attachments", params={"filename": "AllSmartEvent.out.tgz"},
+                    content=_sme_tgz((("/opt/CPrt-R82/log/RFL.log", b"RFL_MARKER\n"),)))
+    assert r.status_code == 201, r.text
+    _wait_ready(client, e["id"])
+    assert _hit_names(client, e["id"], "RFL_MARKER") == ["/SmartEventCollectLogs/opt/CPrt-R82/log/RFL.log"]
+
+
+def test_attach_refuses_other_archive(client, modern_gz):
+    e = _upload(client, modern_gz)
+    r = client.post(f"/api/entries/{e['id']}/attachments", params={"filename": "x.tgz"},
+                    content=_sme_tgz((("home/admin/notes.txt", b"hi\n"),)))
+    assert r.status_code == 400
+    assert "not a SmartEventCollectLogs archive" in r.json()["error"]
+
+
+def test_detach_removes_sections(client, modern_gz):
+    e = _upload(client, modern_gz)
+    client.post(f"/api/entries/{e['id']}/attachments", params={"filename": "a.tgz"}, content=_sme_tgz())
+    _wait_ready(client, e["id"])
+    r = client.delete(f"/api/entries/{e['id']}/attachments/1")
+    assert r.status_code == 200, r.text
+    e = _wait_ready(client, e["id"])
+    assert e["attachments"] == [] and _hit_names(client, e["id"], "RFL_MARKER") == []
+    assert client.delete(f"/api/entries/{e['id']}/attachments/1").status_code == 404
+
+
+def _mds_cpinfo(modern_info, tmp_path):
+    """The synthetic cpinfo plus the lab MDS's topology files and Domain_A_Server's objects, as file sections."""
+    from cpinfo_viewer import attached
+    fx = Path(__file__).parent / "fixtures" / "topology"
+    info = tmp_path / "lab-mds.info"
+    info.write_bytes(modern_info.read_bytes())
+    files = []
+    for part, path in (("objects", "/opt/CPmds-R82/conf/objects_5_0.C"),
+                       ("cmas", "/opt/CPmds-R82/conf/mdsdb/webservices_cmas_ports.conf"),
+                       ("mdssic", "/opt/CPmds-R82/tmp/mds_sic_name.dat"),
+                       ("registry", "/opt/CPshrd-R82/registry/HKLM_registry.data")):
+        f = tmp_path / part
+        text = (fx / f"lab-mds_topo_20261207__{part}.txt").read_text()
+        if text.startswith("-" * 66):           # a fixture cut with its own section header
+            text = text.split("\n", 3)[3]
+        f.write_text(text)
+        files.append((path, f))
+    f = tmp_path / "domobj"
+    f.write_text((fx / "lab-mds_DomainA_Server_topo_20261207__objects.txt").read_text())
+    files.append(("/opt/CPmds-R82/customers/Domain_A_Server/CPsuite-R82/fw1/conf/objects_5_0.C", f))
+    attached.append_sections(info, "Topology files", files)
+    return info
+
+
+def test_topology_domain_param(client, modern_info, tmp_path):
+    e = _upload(client, _mds_cpinfo(modern_info, tmp_path))
+    mds = client.get(f"/api/entries/{e['id']}/topology").json()
+    assert mds["kind"] == "mds"
+    assert {"name": "Domain_A_Server", "collected": True} in mds["domains"]
+    assert {"name": "Domain_B_Server", "collected": False} in mds["domains"]
+    nodes = {n["id"]: n for n in mds["nodes"]}
+    assert nodes["Domain_A_Server"]["collected"] is True and nodes["Domain_B_Server"]["collected"] is False
+    assert set(nodes["Domain_A_Server"]["summary"]) == {"gateways", "clusters", "findings"}
+    dom = client.get(f"/api/entries/{e['id']}/topology", params={"domain": "Domain_A_Server"}).json()
+    assert dom["kind"] == "domain" and dom["this"] == "Domain_A_Server" and dom["domains"] == mds["domains"]
+    assert client.get(f"/api/entries/{e['id']}/topology", params={"domain": "Nope"}).status_code == 404
+
+
+def test_search_sections_as_ranges(client, modern_info):
+    # a long scope (an MDS level or one domain of a big MDS) must fit the request line: "a-b" ranges are accepted
+    e = _upload(client, modern_info)
+    a, b = sorted((_sid(client, e["id"], "hostname"), _sid(client, e["id"], "uname -a")))
+    got = client.get(f"/api/entries/{e['id']}/search", params={"q": "synthetic-gw", "sections": f"{a}-{b}"}).json()
+    assert {a, b} <= {h["section_id"] for h in got["hits"]}
+    assert all(a <= h["section_id"] <= b for h in got["hits"])
+    only_b = client.get(f"/api/entries/{e['id']}/search", params={"q": "synthetic-gw", "sections": f"{b}-{b}"}).json()
+    assert {h["section_id"] for h in only_b["hits"]} == {b}
+    assert client.get(f"/api/entries/{e['id']}/search", params={"q": "x", "sections": "5-2"}).status_code == 400
+
+
+# ---------- VSX: a tar of full VS cpinfos is one entry ----------
+from vsx_helpers import vsx_cpinfo, vsx_tar  # noqa: E402
+
+
+def _kinds(e, kind):
+    return [a for a in e["attachments"] if a["kind"] == kind]
+
+
+def _names(client, eid):
+    out = []
+
+    def walk(nodes):
+        for n in nodes:
+            out.append(n.get("path") or n["name"])
+            walk(n.get("children") or [])
+    walk(client.get(f"/api/entries/{eid}/tree").json())
+    return out
+
+
+def test_vsx_tar_one_entry(client, tmp_path):
+    e = _upload(client, vsx_tar(tmp_path, order=(0, 1, 4)))
+    assert [x["id"] for x in client.get("/api/entries").json()] == [e["id"]]
+    assert e["facts"]["VSX context"] == "0" and e["facts"]["Hostname"] == "lab-vsx1"
+    assert [(a["vsid"], a["name"]) for a in _kinds(e, "vs")] == [(1, "vsw-ext"), (4, "vs-b")]
+    names = _names(client, e["id"])
+    assert "[VS 4 vs-b] VSX Information (CTX 4)" in names and "[VS 1 vsw-ext] VSX Information (CTX 1)" in names
+    assert "VSX Information (CTX 0)" in names
+
+
+def test_vsx_tar_vs0_not_first(client, tmp_path):
+    e = _upload(client, vsx_tar(tmp_path, order=(4, 1, 0)))
+    assert e["facts"]["VSX context"] == "0"
+    assert [a["vsid"] for a in _kinds(e, "vs")] == [1, 4]
+
+
+def test_vsx_tar_reindex_keeps_parts(client, tmp_path):
+    e = _upload(client, vsx_tar(tmp_path, order=(4, 1, 0)))
+    before = _names(client, e["id"])
+    client.post(f"/api/entries/{e['id']}/reindex")
+    e2 = _wait_ready(client, e["id"])
+    assert e2["facts"]["VSX context"] == "0" and [a["vsid"] for a in _kinds(e2, "vs")] == [1, 4]
+    assert _names(client, e["id"]) == before
+
+
+# ---------- VSX: separate uploads join their VS0 entry ----------
+def _entries(client):
+    return client.get("/api/entries").json()
+
+
+def test_vs_then_box_joins(client, tmp_path):
+    vs4 = _upload(client, vsx_cpinfo(tmp_path, 4), nickname="the vs", case_number="6-0004")
+    assert vs4["facts"]["VSX context"] == "4" and len(_entries(client)) == 1
+    box = _upload(client, vsx_cpinfo(tmp_path, 0))
+    box = _wait_ready(client, box["id"])
+    es = _entries(client)
+    assert [e["id"] for e in es] == [box["id"]]
+    part = _kinds(box, "vs")[0]
+    assert (part["vsid"], part["nickname"], part["case_number"]) == (4, "the vs", "6-0004")
+    assert box["case_number"] == "6-0004"
+    assert "[VS 4 vs-b] VSX Information (CTX 4)" in _names(client, box["id"])
+
+
+def test_box_then_vs_joins(client, tmp_path):
+    box = _upload(client, vsx_cpinfo(tmp_path, 0), case_number="6-0000")
+    vs = vsx_cpinfo(tmp_path, 4)          # joins as soon as it is indexed, so its own entry is gone: don't wait on it
+    client.post("/api/entries", params={"filename": vs.name, "case_number": "6-0004"}, content=vs.read_bytes())
+    for _ in range(200):
+        es = _entries(client)
+        if len(es) == 1 and _kinds(_wait_ready(client, box["id"]), "vs"):
+            break
+        time.sleep(0.05)
+    box = _wait_ready(client, box["id"])
+    assert [e["id"] for e in _entries(client)] == [box["id"]]
+    assert [a["vsid"] for a in _kinds(box, "vs")] == [4] and box["case_number"] == "6-0000"
+
+
+def test_join_needs_same_box(client, tmp_path):
+    other = tmp_path / "o"
+    other.mkdir()
+    _upload(client, vsx_cpinfo(tmp_path, 0))
+    _upload(client, vsx_cpinfo(other, 4, host="lab-vsx9"))                                      # another box
+    late = tmp_path / "l"
+    late.mkdir()
+    _upload(client, vsx_cpinfo(late, 1, date="Wed Dec 16 18:00:00 IST 2026"))                  # 8 days later
+    changed = tmp_path / "c"
+    changed.mkdir()
+    _upload(client, vsx_cpinfo(changed, 3, devices="vs-c"))                                     # other device list
+    assert len(_entries(client)) == 4
+
+
+def test_second_capture_of_a_vs_stays(client, tmp_path):
+    box = _upload(client, vsx_tar(tmp_path, order=(0, 4)))
+    again = tmp_path / "a"
+    again.mkdir()
+    dup = _upload(client, vsx_cpinfo(again, 4))
+    dup = client.get(f"/api/entries/{dup['id']}").json()
+    assert len(_entries(client)) == 2 and "already has VS 4" in dup["note"]
+    assert [a["vsid"] for a in _kinds(_wait_ready(client, box["id"]), "vs")] == [4]
+
+
+def test_detach_part(client, tmp_path):
+    _upload(client, vsx_cpinfo(tmp_path, 4), nickname="the vs")
+    box = _upload(client, vsx_cpinfo(tmp_path, 0))
+    box = _wait_ready(client, box["id"])
+    assert len(_entries(client)) == 1
+    r = client.post(f"/api/entries/{box['id']}/vs/4/detach")
+    assert r.status_code == 200
+    new = _wait_ready(client, r.json()["id"])
+    box = _wait_ready(client, box["id"])
+    assert new["nickname"] == "the vs" and new["facts"]["VSX context"] == "4"
+    assert not _kinds(box, "vs") and len(_entries(client)) == 2
+    time.sleep(0.3)
+    assert len(_entries(client)) == 2                       # a detached part does not join back
+    assert client.post(f"/api/entries/{box['id']}/vs/4/detach").status_code == 404
+
+
+def test_delete_box_removes_parts(client, tmp_path):
+    box = _upload(client, vsx_tar(tmp_path, order=(0, 1, 4)))
+    assert client.delete(f"/api/entries/{box['id']}").status_code in (200, 204)
+    assert _entries(client) == []
+
+
+def test_vsx_topology_marks_collected(client, tmp_path):
+    e = _upload(client, vsx_tar(tmp_path, order=(0, 1, 4)))
+    t = client.get(f"/api/entries/{e['id']}/topology").json()
+    assert t["kind"] == "vsx"
+    got = {n["id"]: n["collected"] for n in t["nodes"]}
+    assert got == {"lab-vsx-cluster": True, "vsw-ext": True, "vr-core": False, "vsbm-a": False, "vs-b": True}
+
+
+def test_vsx_tar_without_vs0_keeps_vs_apart(client, tmp_path):
+    e = _upload(client, vsx_tar(tmp_path, order=(4, 1)))
+    assert e["facts"]["VSX context"] == "4" and not _kinds(e, "vs")     # a VS never holds other VSes
+
+
+# ---------- VSX: cpinfo_collect.sh's lean per-VS files ----------
+from vsx_helpers import vsx_collect_tar  # noqa: E402
+
+
+def test_lean_vsx_tar(client, tmp_path):
+    e = _upload(client, vsx_collect_tar(tmp_path, vsids=(1, 4)))
+    assert [x["id"] for x in client.get("/api/entries").json()] == [e["id"]]
+    parts = _kinds(e, "vs")
+    assert [(a["vsid"], a["name"], a["type"], a["lean"]) for a in parts] == [
+        (1, "vsw-ext", "virtual_switch", True), (4, "vs-b", "virtual_system", True)]
+    names = _names(client, e["id"])
+    assert "[VS 4 vs-b] ip route" in names and "[VS 1 vsw-ext] fw stat" in names
+    assert "/vs/4/opt/CPshrd-R82/CTX/CTX00004/log/cpd.elg" in names
+    hits = client.get(f"/api/entries/{e['id']}/search", params={"q": "cpd log of vs4", "mode": "contains"}).json()["hits"]
+    assert [h["section"] for h in hits] == ["/vs/4/opt/CPshrd-R82/CTX/CTX00004/log/cpd.elg"]
+    t = client.get(f"/api/entries/{e['id']}/topology").json()
+    assert {n["id"]: n["collected"] for n in t["nodes"]}["vs-b"] is True
+    client.post(f"/api/entries/{e['id']}/reindex")
+    assert [a["vsid"] for a in _kinds(_wait_ready(client, e["id"]), "vs")] == [1, 4]
+    assert client.post(f"/api/entries/{e['id']}/vs/4/detach").status_code == 404     # lean parts are not cpinfos

@@ -1,0 +1,7 @@
+/opt/CPsuite-R82/fw1/database/CrlCache_1:
+25739735 4 -rw------- 1 root 546 Dec  7 09:24 rec_0363f6493f4e1409cbffe2b8c5a8b538
+25968707 4 -rw------- 1 root 632 Dec  7 10:49 rec_7c1f38afcc0ad64a7835ee53006dddb4
+/opt/CPsuite-R82/fw1/database/SessionCache_1:
+21320573 4 -rw------- 1 root 2611 Dec  7 10:49 rec_0001cn=cp_mgmt,o=sandbox-lab-gaia..9woj3u
+21319995 4 -rw------- 1 root 2609 Dec  7 10:50 rec_0002CN=lab-gw2,O=sandbox-lab-gaia..9woj3u
+17277232 4 -rw------- 1 root 2700 Dec  7 10:50 rec_0002cn=cp_mgmt,o=sandbox-lab-gaia..9woj3u

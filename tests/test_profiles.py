@@ -240,3 +240,50 @@ def test_unreadable_defaults_dir_is_reported_in_words_and_not_claimed(tmp_path):
         assert "chmod -R a+rX" in str(e.value) and str(dv) in str(e.value)
     finally:
         (dv / "Categories.xml").chmod(0o644)
+
+
+def test_base_version_conflict(store):
+    store.create("p")
+    assert store.version("p") == 0
+    v1 = store.save("p", _cat("A"), base_version=0)
+    assert v1 == 1 and store.version("p") == 1
+    from cpinfo_viewer.profiles import Conflict
+    with pytest.raises(Conflict, match="version 1, not 0"):
+        store.save("p", _cat("B"), base_version=0)
+    assert [c.name for c in store.overrides("p").categories] == ["A"]
+    assert store.save("p", _cat("B")) == 2          # no base_version: last write wins, as before
+
+
+def test_put_and_delete_one_category(store):
+    store.create("p")
+    store.save("p", Ruleset(categories=[Category("A"), Category("B")]))
+    v = store.put_category("p", Category("A", [SectionMatcher("x", regex=True)], replace=True), base_version=1)
+    cats = {c.name: c for c in store.overrides("p").categories}
+    assert v == 2 and set(cats) == {"A", "B"} and cats["A"].members[0].regex and cats["A"].replace
+    store.put_category("p", Category("A2"), replaces="A")                  # rename
+    assert sorted(c.name for c in store.overrides("p").categories) == ["A2", "B"]
+    store.delete_category("p", "B")
+    assert [c.name for c in store.overrides("p").categories] == ["A2"]
+    with pytest.raises(KeyError):
+        store.delete_category("p", "B")
+    with pytest.raises(RuleError):
+        store.put_category("p", Category("bad", [SectionMatcher("x(", regex=True)]))
+
+
+def test_hide_and_show_a_general_info_line(store):
+    from cpinfo_viewer.rules.model import InfoItem
+    base = [i for i in store.builtin().info if (i.tab, i.label) == ("Device", "Version")]
+    assert base, "the starter rules have Device/Version"
+    store.create("p")
+    v = store.set_info_hidden("p", "Device", "Version", True, base_version=0)
+    mine = [i for i in store.overrides("p").info if i.label == "Version"]
+    assert v == 1 and len(mine) == len(base) and all(i.hidden for i in mine)
+    assert not any(i.label == "Version" and not i.hidden for i in store.get("p").info)
+    store.set_info_hidden("p", "Device", "Version", False)      # only hid a built-in line: override dropped
+    assert store.overrides("p").info == []
+    own = InfoItem("Device", "Mine", "uname -a", None, "(.*)", hidden=True)
+    store.save("p", Ruleset(info=[own]))
+    store.set_info_hidden("p", "Device", "Mine", False)          # its own line: kept, shown
+    assert [(i.label, i.hidden) for i in store.overrides("p").info] == [("Mine", False)]
+    with pytest.raises(KeyError):
+        store.set_info_hidden("p", "Device", "Nope", True)

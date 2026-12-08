@@ -1,0 +1,15 @@
+# from /opt/CPsuite-R82/fw1/conf/objects_5_0.C
+(
+	:network_objects (
+		: (CP_RESERVED_MS
+			:AdminInfo (
+				:ClassName (host_plain)
+				:global_level (0)
+			)
+			:type (host)
+			:ipaddr (12.13.14.15)
+			:firewall (not-installed)
+		)
+	)
+	:opsec ()
+)

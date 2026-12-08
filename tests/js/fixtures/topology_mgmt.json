@@ -1,0 +1,364 @@
+{
+ "available": true,
+ "kind": "management",
+ "title": "Management sandbox-lab-gaia",
+ "this": "sandbox-lab-gaia",
+ "nodes": [
+  {
+   "id": "lab-logserver",
+   "name": "lab-logserver",
+   "roles": [
+    "log_server"
+   ],
+   "tier": "servers",
+   "cls": "host_ckp",
+   "ip": "192.168.138.20",
+   "version": "R82",
+   "sic": {
+    "name": "CN=lab-logserver,O=sandbox-lab-gaia..9woj3u",
+    "state": "communicating",
+    "error_code": "0",
+    "session_cert": "CN=lab-logserver,O=sandbox-lab-gaia..9woj3u"
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "sandbox-lab-gaia",
+   "name": "sandbox-lab-gaia",
+   "roles": [
+    "primary_management",
+    "smartevent",
+    "log_server"
+   ],
+   "tier": "management",
+   "cls": "host_ckp",
+   "ip": "192.168.137.15",
+   "version": "R82",
+   "sic": {
+    "name": "cn=cp_mgmt,o=sandbox-lab-gaia..9woj3u",
+    "state": "communicating",
+    "error_code": "0",
+    "registry": "cn=cp_mgmt,o=sandbox-lab-gaia..9woj3u"
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": true,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "lab-gw2",
+   "name": "lab-gw2",
+   "roles": [
+    "cluster_member"
+   ],
+   "tier": "gateways",
+   "cls": "cluster_member",
+   "ip": "192.168.138.31",
+   "version": "",
+   "sic": {
+    "name": "CN=lab-gw2,O=sandbox-lab-gaia..9woj3u",
+    "state": "communicating",
+    "error_code": "0",
+    "session_cert": "CN=lab-gw2,O=sandbox-lab-gaia..9woj3u"
+   },
+   "findings": [],
+   "members": [],
+   "cluster": "lab-cluster",
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "lab-cluster",
+   "name": "lab-cluster",
+   "roles": [
+    "cluster"
+   ],
+   "tier": "gateways",
+   "cls": "gateway_cluster",
+   "ip": "192.168.138.40",
+   "version": "R82",
+   "sic": {
+    "name": "",
+    "state": "uninitialized",
+    "error_code": "0"
+   },
+   "findings": [],
+   "members": [
+    "lab-gw",
+    "lab-gw2"
+   ],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "lab-smartevent",
+   "name": "lab-smartevent",
+   "roles": [
+    "smartevent",
+    "log_server"
+   ],
+   "tier": "servers",
+   "cls": "host_ckp",
+   "ip": "192.168.138.60",
+   "version": "R82",
+   "sic": {
+    "name": "",
+    "state": "uninitialized",
+    "error_code": "0"
+   },
+   "findings": [
+    {
+     "level": "note",
+     "check": 2,
+     "text": "SIC not set up",
+     "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+    }
+   ],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "tufin-securetrack",
+   "name": "tufin-securetrack",
+   "roles": [
+    "other"
+   ],
+   "tier": "other",
+   "cls": "host_plain",
+   "ip": "192.168.138.70",
+   "version": "",
+   "sic": {
+    "name": "",
+    "state": "",
+    "error_code": ""
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "host of OPSEC application Tufin_SecureTrack",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "lab-gw",
+   "name": "lab-gw",
+   "roles": [
+    "cluster_member"
+   ],
+   "tier": "gateways",
+   "cls": "cluster_member",
+   "ip": "192.168.138.30",
+   "version": "",
+   "sic": {
+    "name": "CN=lab-gw,O=sandbox-lab-gaia..9woj3u",
+    "state": "communicating",
+    "error_code": "48",
+    "session_cert": "CN=lab-gw,O=sandbox-lab-gaia..9woj3u"
+   },
+   "findings": [
+    {
+     "level": "error",
+     "check": 1,
+     "text": "SIC error code 48",
+     "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+    }
+   ],
+   "members": [],
+   "cluster": "lab-cluster",
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "lab-secondary-mgmt",
+   "name": "lab-secondary-mgmt",
+   "roles": [
+    "secondary_management",
+    "log_server"
+   ],
+   "tier": "management",
+   "cls": "host_ckp",
+   "ip": "192.168.138.50",
+   "version": "R82",
+   "sic": {
+    "name": "",
+    "state": "uninitialized",
+    "error_code": "0"
+   },
+   "findings": [
+    {
+     "level": "note",
+     "check": 2,
+     "text": "SIC not set up",
+     "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+    }
+   ],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "lab-logserver2",
+   "name": "lab-logserver2",
+   "roles": [
+    "log_server"
+   ],
+   "tier": "servers",
+   "cls": "host_ckp",
+   "ip": "192.168.138.80",
+   "version": "R82",
+   "sic": {
+    "name": "",
+    "state": "uninitialized",
+    "error_code": "0"
+   },
+   "findings": [
+    {
+     "level": "note",
+     "check": 2,
+     "text": "SIC not set up",
+     "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+    }
+   ],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "Tufin_SecureTrack",
+   "name": "Tufin_SecureTrack",
+   "roles": [
+    "other"
+   ],
+   "tier": "other",
+   "cls": "OPSEC_application",
+   "ip": "192.168.138.70",
+   "version": "",
+   "sic": {
+    "name": "CN=Tufin_SecureTrack,O=sandbox-lab-gaia..9woj3u",
+    "state": "initialized",
+    "error_code": "0"
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "OPSEC application on tufin-securetrack",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+   "state": "",
+   "is_global": false
+  }
+ ],
+ "edges": [
+  {
+   "from": "lab-cluster",
+   "to": "lab-logserver",
+   "kind": "logs",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+  },
+  {
+   "from": "lab-cluster",
+   "to": "sandbox-lab-gaia",
+   "kind": "alerts",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+  },
+  {
+   "from": "lab-cluster",
+   "to": "lab-logserver",
+   "kind": "alerts",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+  },
+  {
+   "from": "lab-cluster",
+   "to": "sandbox-lab-gaia",
+   "kind": "backup_logs",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+  },
+  {
+   "from": "lab-cluster",
+   "to": "sandbox-lab-gaia",
+   "kind": "policy",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+  },
+  {
+   "from": "Tufin_SecureTrack",
+   "to": "tufin-securetrack",
+   "kind": "opsec_host",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+  },
+  {
+   "from": "lab-logserver",
+   "to": "sandbox-lab-gaia",
+   "kind": "managed_by",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+  },
+  {
+   "from": "lab-secondary-mgmt",
+   "to": "sandbox-lab-gaia",
+   "kind": "managed_by",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+  },
+  {
+   "from": "Tufin_SecureTrack",
+   "to": "sandbox-lab-gaia",
+   "kind": "managed_by",
+   "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"
+  }
+ ],
+ "findings_count": {
+  "error": 1,
+  "warn": 0,
+  "note": 3
+ },
+ "sources": [
+  "/opt/CPsuite-R82/fw1/conf/objects_5_0.C",
+  "/opt/CPshrd-R82/registry/HKLM_registry.data",
+  "FWDIR directory listing"
+ ],
+ "notes": []
+}

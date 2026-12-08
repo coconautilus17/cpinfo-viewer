@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<tabs>
+  <Device>
+    <!-- same as Version on a management server, absent on a gateway: hidden (show it again from General info > Lines) -->
+    <item label="Management Version" section="FireWall-1 Management (fwm) Version Information" regex="Security Management Server\s+(\S+)" append="false" hidden="true"/>
+    <item label="Build" section="show version all" regex="^OS build\s+(\S+)" append="false"/>
+    <item label="Jumbo Take" section="Hotfix versions" regex="^\s*HOTFIX_\S*JUMBO\S*\s+Take:\s*(\d+)" append="false"/>
+    <item label="Kernel" section="show version all" regex="^OS kernel version\s+(\S+)" append="false"/>
+  </Device>
+</tabs>

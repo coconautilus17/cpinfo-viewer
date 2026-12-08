@@ -14,38 +14,107 @@ const SECTIONS = [
       h('li', {}, 'Pick sections in the navigator on the left; search with ', ...keys('/'), '; tick categories to narrow the list.'),
       h('li', {}, 'Press ', h('b', {}, 'Share view'), ' to get a link that reopens exactly what you see.')),
     h('p', {}, 'Accepted files: ', code('.info'), ', ', code('.cpinfo'), ', ', code('.info.gz'), ', ', code('.info.tar.gz'),
-      ', and CPView history databases (', code('CPViewDB.dat'), ') on their own.')]],
+      ', CPView history databases (', code('CPViewDB.dat'), ') on their own, and the ', code('.tar'), ' cpinfo_collect.sh writes (see Collecting an MDS or a VSX).')]],
   ['library', 'Library', () => [
     h('ul', {},
       h('li', {}, h('b', {}, 'Find'), ': the search box matches nickname, case number, host, version and notes.'),
       h('li', {}, h('b', {}, 'Edit'), ' changes the nickname, case number and note. ', h('b', {}, 'Keep'), ' pins a cpinfo so the retention clean-up never deletes it.'),
+      h('li', {}, h('b', {}, 'Full index'), ' makes Contains and Regex searches of that cpinfo much faster, closer to how DiagnosticsView searches, but takes much more disk (a sixth to a quarter of the uncompressed cpinfo). Build it only when you need it; ', h('b', {}, 'Remove full index'), ' frees the disk and goes back to the normal index. Results are the same either way.'),
       h('li', {}, h('b', {}, 'Retention'), ': cpinfos are deleted after a number of days (15 by default, ', code('CPV_RETENTION_DAYS'), ', 0 keeps everything). The expiry is shown on each cpinfo.'),
       h('li', {}, h('b', {}, 'Inbox'), ': files copied into the server\'s ', code('inbox/'), ' folder (inside the data folder) are imported without uploading. Handy for large files already on the server.'),
+      h('li', {}, h('b', {}, 'Watchdog'), ': if the server stops responding for 30 seconds (', code('CPV_WATCHDOG_SECONDS'), ', 0 turns it off), it is restarted automatically. Each open browser shows a one-time pop-up with the time and the request that was running, and ', code('watchdog.log'), ' in the data folder records where the server was stuck.'),
       h('li', {}, 'The look (Theme, Colours, Day/Night) is per browser and changes only the layout, never the data.'))]],
   ['viewer', 'Viewer', () => [
     h('ul', {},
       h('li', {}, h('b', {}, 'Navigator'), ': every section of the cpinfo, embedded files by their full path. Tick categories to show only their sections.'),
-      h('li', {}, h('b', {}, 'Search'), ': ', h('b', {}, 'Word'), ' finds whole words, ', h('b', {}, 'Contains'), ' finds any text. Tick the scope box to search only the ticked categories. Results list file names that match first, then files that contain the text.'),
+      h('li', {}, h('b', {}, 'Search'), ': ', h('b', {}, 'Word'), ' finds whole words, ', h('b', {}, 'Contains'), ' finds any text, ', h('b', {}, 'Regex'), ' takes a regular expression (Python syntax, per line, case-sensitive unless it starts with ', code('(?i)'), '; press Enter to run it). A regex search stops after 20 seconds: make the pattern more specific, tick fewer categories, or build the Full index. Tick the scope box to search only the ticked categories. Results list file names that match first, then files that contain the text. Ctrl+F inside a section uses the same mode. One search across every cpinfo is available through the API (see API below).'),
       h('li', {}, h('b', {}, 'Tabs'), ': each section opens in a tab. ', ...keys('Alt+←', 'Alt+→'), ' move between tabs, middle-click closes one.'),
       h('li', {}, h('b', {}, 'In a section'), ': ', ...keys('Ctrl+F'), ' finds, ', ...keys('Enter'), ' / ', ...keys('Shift+Enter'), ' jump to the next or previous hit, click a line number to highlight the line, ', ...keys('Esc'), ' clears.'),
-      h('li', {}, h('b', {}, 'General info'), ' sums up the machine (host, version, type) from rules in the profile.'),
+      h('li', {}, h('b', {}, 'General info'), ' sums up the machine (host, version, build, Jumbo take, type) from rules in the profile. ', h('b', {}, 'Lines'), ' lists every line with a tick box: untick one to hide it, tick it to show it again (saved in the current profile).'),
       h('li', {}, h('b', {}, 'Tables'), ': sections with a table rule (or a detectable layout) can be shown as a sortable, filterable table. Embedded SQLite databases open read-only.'),
-      h('li', {}, h('b', {}, 'Objects & policy'), ': object tables from ', code('objects_5_0.C'), ' with references both ways, legacy rulebases, and a duplicate IP address check.'))]],
+      h('li', {}, h('b', {}, 'Objects & policy'), ': object tables from ', code('objects_5_0.C'), ' with references both ways, legacy rulebases, and a duplicate IP address check.'),
+      h('li', {}, h('b', {}, 'Topology'), ': a map of the Check Point machines this cpinfo knows (see Topology below).'),
+      h('li', {}, h('b', {}, 'An MDS with its domains'), ': a cpinfo from cpinfo_collect.sh (see Collecting an MDS or a VSX) has a ', h('b', {}, 'Show'), ' list above the search: Everything, MDS level, or one domain. The navigator, categories, search and the Topology tab then cover only that part. Domains the MDS knows but that were not collected are listed greyed.'),
+      h('li', {}, h('b', {}, 'A VSX with its virtual systems'), ': a VSX entry holds the box (VS0) and what was collected from each virtual device (see Collecting an MDS or a VSX). The ', h('b', {}, 'Show'), ' list offers Everything, the box (VS0), or one VS; the navigator, categories and search follow. A VS that was not collected is listed greyed. ', h('b', {}, 'Detach'), ' next to a VS takes its capture out into its own Library entry.'),
+      h('li', {}, h('b', {}, 'SmartEvent logs'), ': ', h('b', {}, 'Attach SmartEvent logs'), ' adds a SmartEventCollectLogs archive to this cpinfo (see Attaching SmartEvent logs).'))]],
+  ['topology', 'Topology', () => [
+    h('p', {}, 'A map of the Check Point machines this cpinfo knows, from its own files. Management servers on top (the secondary next to the primary), log servers and SmartEvent below, gateways and clusters at the bottom (members inside the cluster box, with their cphaprob state on a gateway), other objects with SIC (OPSEC applications such as Tufin) on the right; plain hosts are left out. Lines: solid = gets policy from, dashed = sends logs to, dotted = sends alerts to, faint dashed = backup logs, thin = managed by; tick the legend to hide a kind. A red or amber dot marks a SIC problem: an error code, a state other than communicating, a SIC name from another CA, or the three SIC names (certificate as seen in SIC sessions, registry MySICname, the object) not matching. Click a machine for its SIC names side by side, each finding and the file it came from. Each cpinfo draws its own map: a management, a gateway, a dedicated log server (every gateway and cluster that sends it logs, marked main or backup log server, and the management that manages it, from its installed database), an MDS, secondary MDS or MLM (the domain servers or domain log servers it hosts, their domains, the primary MDS, global objects), or one domain (take that domain\'s cpinfo with ', code('cpinfo -c <domain server>'), ', or, better, collect the whole MDS with the script below).'),
+    h('p', {}, h('b', {}, 'Tiers or Orbit'), ': the switch next to the title picks the drawing; your browser remembers the choice.'),
+    h('ul', {},
+      h('li', {}, h('b', {}, 'Tiers'), ': the rows described above.'),
+      h('li', {}, h('b', {}, 'Orbit'), ': the management (or the MDS) in the centre, the secondary right beside it with a single line to it, log servers and SmartEvent as moons on the near ring, everything else (gateways, clusters, domain servers, OPSEC hosts) on the outer ring, cluster members as small satellites of their cluster. When the outer machines do not fit one ring, they go on layered rings with a lane between them; each ring sits in the gaps of the one inside it, so lines to the centre pass between machines. Point at a ring to look at that layer alone: its machines (a cluster and its members always share one layer) and their lines stand out, the other layers fade. When two machines have several relationships they share one line, labelled with all of them ("gets policy from, sends logs to (main)"). Policy and "managed by" lines towards the secondary are drawn to the primary, so the secondary does not double every line. Up to 15 machines every line is labelled; on bigger maps a line is labelled when you point at or select one of its ends.'),
+      h('li', {}, h('b', {}, 'Moving around'), ': drag a machine to move it (a cluster brings its members), drag the background to pan, the wheel zooms at the pointer. ', h('b', {}, 'Fit'), ' shows the whole map; ', h('b', {}, 'Reset layout'), ' puts every machine back. Positions are kept by your browser, per cpinfo and per domain.'),
+      h('li', {}, h('b', {}, 'Show'), ': untick single gateways, clusters, VSX and virtual devices, log servers or SmartEvent to take them and their lines off the map (both styles). Management servers always stay. The number beside each is how many the map has.'),
+      h('li', {}, h('b', {}, 'Finding a machine'), ': type part of a name or an IP in the find field. The matching machines, the machines they connect to and those lines stay; the rest fades. Clicking a machine does the same for it; click it again (or the background) to unselect. A cluster brings its members. Finding or selecting the management shows it alone, since everything connects to it.'),
+      h('li', {}, h('b', {}, 'Problems'), ': machines with a SIC error or warning get a thick red or amber outline. The red or amber count at the top is a button: it fades everything but those machines. With nothing selected, the side panel lists them, errors first; click a name to select it.'),
+      h('li', {}, h('b', {}, 'Domains'), ': on the map of an MDS collected with the script, each domain server shows how many gateways and findings its domain has; double-click it to open that domain\'s own map (the same as choosing it in Show).'),
+      h('li', {}, h('b', {}, 'VSX'), ': a VSX cpinfo draws the inside of the box, from its VS0 capture: the box in the centre (Orbit) or on top (Tiers), its virtual switches and routers, its virtual systems (and those in bridge mode), a line from each to the box, and the WRP links between them, labelled with the WRP name and IP. A device managed from another domain is drawn see-through, with the domain on it. Click a device for its VS ID, domain, policy, interfaces, WRP links and routes (from ', code('$FWDIR/state/local/VSX/local.vsall'), '), and ', h('b', {}, 'Show the VS n capture'), ' to look at its own cpinfo. Red: SIC not trusted in ', code('vsx stat'), '; amber: a virtual system with no policy, or a device configured but not running (or the reverse). A VS captured on its own has only ', code('vsx stat'), ', so its map shows the devices without their wiring. On a management or domain map, a VSX box and its members are VSX machines, each virtual device has its type and a line to its box, and a device or box managed in another domain is see-through (on a domain map, the box comes from the other domains\' files in an MDS collection).'))]],
+  ['collect', 'Collecting an MDS or a VSX', () => [
+    h('p', {}, 'A plain cpinfo sees one context: an MDS cpinfo misses what happens inside each domain, a VSX cpinfo sees only the virtual device it ran in. ', code('cpinfo_collect.sh'), ' takes one cpinfo and adds, per domain or per virtual device, only what is worth reading, all in one file to upload. It finds out what it runs on (MDS, VSX, or anything else, where it takes a plain cpinfo) and says what it collects as it goes, so you can judge what you are about to share.'),
+    h('ol', {},
+      h('li', {}, h('a', { href: '/cpinfo_collect.sh', download: 'cpinfo_collect.sh' }, 'Download cpinfo_collect.sh'), ' and copy it to the MDS (or MLM) or the VSX gateway; on a VSX cluster, to the member that is active for the virtual systems in question.'),
+      h('li', {}, 'In expert mode: ', code('chmod +x cpinfo_collect.sh'), ' once, then ', code('./cpinfo_collect.sh'), '. On a VSX, ', code('./cpinfo_collect.sh 2 4'), ' takes only those virtual devices (VS0 is always taken). It takes about as long as one cpinfo and prints the file to send.'),
+      h('li', {}, 'Look inside if in doubt (', code('tar -tvf <file>'), '), then upload ', code('/var/log/<host>_<mds|vsx|cpinfo>_<date>.tar'), ' to the Library like any cpinfo. It becomes one entry; the Viewer\'s Show list switches between everything, the MDS level or the box (VS0), and each domain or VS.')),
+    h('h3', {}, 'On an MDS'),
+    h('p', {}, 'An MDS-level cpinfo, and from each domain server (', code('$MDSDIR/customers/<domain server>/'), '), about 1 MB a domain:'),
+    h('table', { class: 'grid' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Files'), h('th', {}, 'Why'))),
+      h('tbody', {}, [
+        ['CPsuite-R*/fw1/conf/objects_5_0.C', 'the domain\'s objects: its gateways, clusters, log servers, SIC names (the domain map)'],
+        ['CPsuite-R*/fw1/conf/rulebases_5_0.fws, InternalCA.C', 'policy package names, the domain\'s CA'],
+        ['CPsuite-R*/fw1/log/*.elg*', 'fwm (with rotations), cpca, fwd, fwmha (sync with the secondary), cpdiag'],
+        ['CPshrd-R*/registry/HKLM_registry.data', 'the domain server\'s own registry: its MySICname for the SIC check; not in cpinfo -c'],
+        ['CPshrd-R*/log/*.elg', 'the domain\'s cpd, sic_info, quidapi, msgd; not in cpinfo -c'],
+        ['CPrt-R*/log_indexer/log/*.elg', 'log indexing, for "logs not showing"; not in cpinfo -c'],
+        ['CPSmartLog-R*/log/*.elg', 'the domain\'s SmartLog server; not in cpinfo -c'],
+      ].map(([f, why]) => h('tr', {}, h('td', { class: 'mono' }, f), h('td', {}, why))))),
+    h('p', {}, 'Left out on purpose: binary logs (fw.log, audit), the product schema and default tables that are the same in every domain, and the large encoded update files. The domain files show under their real paths (', code('/opt/CPmds-R82/customers/<domain server>/...'), ').'),
+    h('h3', {}, 'On a VSX gateway'),
+    h('p', {}, 'A cpinfo of VS0, the box: with CPView history and the box\'s wiring (', code('local.vsall'), ': every device\'s interfaces, WRP links, routes and managing domain). Then, from each virtual device, in its own context (well under 1 MB a VS; the lab box with four took 3 minutes in all, against 9 for a cpinfo of each):'),
+    h('table', { class: 'grid' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'What'), h('th', {}, 'Why'))),
+      h('tbody', {}, [
+        ['ip route, ip addr, arp -an, netstat -nap', 'its routes, addresses, neighbours and open sockets'],
+        ['fw stat, enabled_blades', 'its policy and blades'],
+        ['fw ctl pstat, fw ctl multik stat, fwaccel stats -s, fw tab -t connections -s', 'kernel memory, CoreXL, SecureXL and connections counters'],
+        ['cpstat fw, cpstat vpn, cphaprob state', 'firewall, VPN and cluster state'],
+        ['CTX0000<id>/log/*.elg (CPshrd, fw1, CPcvpn)', 'its own cpd, sic_info, fwd, fwk, vpnd ... logs'],
+        ['CTX0000<id>/registry/HKLM_registry.data', 'its registry: its SIC name'],
+      ].map(([f, why]) => h('tr', {}, h('td', { class: 'mono' }, f), h('td', {}, why))))),
+    h('p', {}, 'Each command shows as a section ', code('[VS <id> <name>] <command>'), ', each file under ', code('/vs/<id>/'), '. A full VS cpinfo taken by hand (', code('vsenv <id>'), ', then ', code('cpinfo'), ') and uploaded on its own stands alone in the Library, and moves into its box\'s VS0 entry when that is added: same host, same box, same device list, taken within 7 days of each other. Its nickname, case number and note go with it. A second capture of a VS the box already has stays its own entry, with a note.'),
+    h('p', {}, 'The script refuses to run without cpinfo or with less than 2 GB free in ', code('/var/log'), ', and cleans up if interrupted. It only leaves its tar in /var/log.')]],
+  ['smartevent', 'Attaching SmartEvent logs', () => [
+    h('p', {}, 'For SmartEvent and log indexing problems, run ', code('SmartEventCollectLogs'), ' on the machine (once; on an MDS it already goes through every domain, so there is no need to run it per domain) and attach the archive it writes, ', code('AllSmartEvent.out.tgz'), ', to that machine\'s cpinfo:'),
+    h('ul', {},
+      h('li', {}, 'In the Library, ', h('b', {}, 'Attach SmartEvent logs'), ' on the cpinfo, or the same button in the Viewer header.'),
+      h('li', {}, 'The cpinfo re-indexes; its files then appear in the navigator and in search under ', code('/SmartEventCollectLogs/'), ' with their original paths. The Library shows a ', h('b', {}, 'SmartEvent logs'), ' tag on it, and the Viewer lists the attached archives.'),
+      h('li', {}, 'More than one can be attached (the second goes under ', code('/SmartEventCollectLogs/2/'), '). The × next to an attached archive removes it again.'),
+      h('li', {}, 'Anything other than a SmartEventCollectLogs archive is refused.'))]],
   ['cpview', 'CPView history', () => [
     h('p', {}, 'Opens from the ', h('b', {}, 'CPView history'), ' button in the viewer (or directly for an uploaded CPView database).'),
     h('ul', {},
       h('li', {}, h('b', {}, 'Charts'), ': tick a preset on the left, or open a table in the Explorer, choose what to split by (per core, per interface...) and click a column.'),
       h('li', {}, h('b', {}, 'Time window'), ': one window for every chart. Set it with the From / to picker, a quick Span (15 min to 7 days, centred on the current window), the arrows, − / +, or Whole range. The bar under the picker shows where the window sits in the whole history: drag it to move in time, click beside it to jump.'),
       h('li', {}, h('b', {}, 'On a chart'), ': drag across it to zoom to that range, double-click for the whole range, ', ...keys('Ctrl'), ' (', ...keys('⌘'), ' on a Mac) + wheel zooms at the pointer, ', ...keys('Shift'), ' + wheel or a sideways swipe moves in time. A plain wheel scrolls the page.'),
+      h('li', {}, h('b', {}, 'Predefined'), ' sections come from the built-in rules (DiagnosticsView\'s, when the server has them) and are listed first; ', h('b', {}, 'User defined'), ' sections, your own sets of charts, follow.'),
+      h('li', {}, h('b', {}, 'Order'), ': drag a user-defined section by its name (⋮⋮) and drop it above or below another one. The order is kept by your browser only, so nobody else\'s list changes.'),
+      h('li', {}, h('b', {}, 'Remove and undo'), ': × removes one chart from a section, Delete removes the whole section. The message that follows has ', h('b', {}, 'Undo'), ' for 10 seconds, which puts it back as it was. Categories > History keeps every version of the profile as well.'),
+      h('li', {}, h('b', {}, 'Starter sections'), ': the shared profile comes with sections for drops, acceleration paths, kernel memory, CPU interrupts and spikes, disk I/O, process leaks, VPN health and the management server. When some are missing (deleted, or a profile made empty), ', h('b', {}, 'Restore starter sections'), ' adds them back in one click; sections you still have are left as they are.'),
       h('li', {}, h('b', {}, 'Close-up'), ': ⤢ on a chart opens it large, with the same window and filters. There the plain wheel zooms, ', ...keys('←', '→'), ' move, ', ...keys('+', '−'), ' zoom, ', ...keys('Esc'), ' closes.'),
-      h('li', {}, h('b', {}, 'Many cores or interfaces'), ': filter which ones are drawn, for example ', code('0-3, 7'), ', ', code('!0'), ' or ', code('eth*, !lo'), '; click a legend entry to hide or show one. With many series each line is drawn from fewer points; zoom in for every sample.'))]],
+      h('li', {}, h('b', {}, 'Many cores or interfaces'), ': filter which ones are drawn, for example ', code('0-3, 7'), ', ', code('!0'), ' or ', code('eth*, !lo'), '; click a legend entry to hide or show one. With many series each line is drawn from fewer points; zoom in for every sample.')),
+    h('p', {}, h('b', {}, 'Make your own section'), ':'),
+    h('ol', {},
+      h('li', {}, 'Pick a profile you can edit (global, or your own; default is read-only).'),
+      h('li', {}, 'Get the charts you want on the right: tick them in Predefined or in your sections, or open a table in the Explorer and click a column (choose a split first for per-core or per-interface lines).'),
+      h('li', {}, 'Press ', h('b', {}, 'Save charts as section'), '. Choose ', h('b', {}, 'New section'), ' and type a name, or ', h('b', {}, 'Add to'), ' one of your sections, then Save.'),
+      h('li', {}, 'It appears under User defined and is saved in the profile, so everyone using that profile has it, for every cpinfo. A chart whose table a cpinfo lacks is left out for that cpinfo.'))]],
   ['categories', 'Categories and profiles', () => [
     h('p', {}, 'Categories group sections (Performance, VPN, Licensing...). Profiles hold your changes to categories, general info, table views and section defaults:'),
     h('ul', {},
       h('li', {}, h('b', {}, 'default'), ': the built-in rules, read-only. Check Point\'s DiagnosticsView XMLs if the server has them (see Setup below), otherwise the starter rules shipped with cpinfo-viewer.'),
       h('li', {}, h('b', {}, 'global'), ': shared by everyone and used by default. Saved as ', code('.user.xml'), ' files, so improvements can be committed back. Never put customer names, addresses or case details in it.'),
-      h('li', {}, h('b', {}, 'Personal profiles'), ': New profile makes one (optionally a copy of the current one). The profile you pick is remembered by your browser only.')),
-    h('p', {}, h('b', {}, 'Make a category'), ': + New category, then either let it pick up sections automatically (whole words or any text in the section name, optionally content hits) or add sections by hand from the search. The preview shows what it catches in a real cpinfo; Exclude drops an automatic pick. Built-in categories are copied to My categories before you change them.'),
+      h('li', {}, h('b', {}, 'Personal profiles'), ': New profile makes one. ', h('b', {}, 'Start from'), ' picks what it begins with: empty (built-in rules only) or a copy of any profile, global or a personal one. A copy takes everything: categories, general info lines, tables, viewers and CPView sections; after that the two are independent. The profile you pick is remembered by your browser only.')),
+    h('p', {}, h('b', {}, 'Make a category'), ': + New category, then either let it pick up sections automatically (whole words or any text in the section name, optionally content hits) or add sections by hand from the search (tick Regex next to it to add a regular expression on section names as one rule). The preview shows what it catches in a real cpinfo; Exclude drops an automatic pick. Built-in categories are copied to My categories before you change them.'),
     h('p', {}, h('b', {}, 'History'), ' keeps every saved version and restores any of them. ', h('b', {}, 'Import .user.xml'), ' and ', h('b', {}, 'Export'), ' exchange profiles with DiagnosticsView.')]],
   ['gaia', 'Setup: on a Gaia machine', () => [
     h('p', {}, 'Gaia R82 has Podman (4.0.2, runs as root, no systemd). cpinfo-viewer runs there on the host network: no bridge, no NAT, no tunnel. Tested on an R82 management, including a reboot. Run these in expert mode.'),
@@ -88,12 +157,31 @@ const SECTIONS = [
     pre('setx CPV_DEFAULTS_DIR "C:\\Users\\you\\dv-config"'),
     h('p', {}, 'Containers (Docker, Podman, Gaia) read the folder whatever its owner and permissions. A native install or service reads it as the account it runs as, so make it readable first: ', code('chmod -R a+rX /path/to/dv-config'), '.'),
     h('h3', {}, '3. Check'),
-    h('p', {}, 'The line at the top of this page says which built-in rules this server loaded, or that it cannot read them. Other settings (port, data folder, retention) are listed in the README.')]],
+    h('p', {}, 'The line at the top of this page says which built-in rules this server loaded, or that it cannot read them. Other settings (port, data folder, retention, watchdog) are listed in the README.')]],
+  ['api', 'API, for scripts and agents', () => [
+    h('p', {}, 'Everything the page does goes through a JSON API, so a script or an AI agent can do anything a person can: upload, browse, search, read general info and tables, chart CPView history, and edit categories, profiles and CPView sections. There are no logins.'),
+    h('ul', {},
+      h('li', {}, 'The ', h('b', {}, 'API'), ' tab lists every endpoint of this server with its parameters. ', code('/api/docs'), ' lets you try calls in the browser; ', code('/api/openapi.json'), ' is the machine-readable description. The guide with workflows and examples is ', code('docs/api.md'), ' in the repository.'),
+      h('li', {}, 'Only through the API (for now): one search across every cpinfo (', code('/api/search'), '). Regex search is in the Viewer and in the API (', code('mode=regex'), ').'),
+      h('li', {}, 'Saves to a profile accept ', code('base_version'), ': if someone saved in between, the call is refused (409) instead of overwriting their change.')),
+    pre("curl -s 'http://<server>:4434/api/search?q=(?i)fwk_.*crash&mode=regex&limit=50'")]],
 ];
 
-export function render(root, ctx) {
+// A guide page: contents on the left, sections on the right. Shared by How to and API.
+// sections: [id, title, () => nodes]; route: the page's hash (contents links scroll, they do not navigate).
+export function guidePage(root, { route, heading, intro = [], sections }) {
   const toc = h('nav', { class: 'howto-toc', 'aria-label': 'Guide sections' });
   const body = h('div', { class: 'howto-body' });
+  body.append(h('h1', {}, heading), ...intro);
+  for (const [id, title, content] of sections) {
+    toc.append(h('a', { href: route, onclick: (e) => { e.preventDefault(); document.getElementById('howto-' + id)?.scrollIntoView({ behavior: 'smooth' }); } }, title));
+    body.append(h('section', { id: 'howto-' + id }, h('h2', {}, title), ...content()));
+  }
+  clear(root).append(h('div', { class: 'howto' }, toc, body));
+  return { toc, body };
+}
+
+export function render(root, ctx) {
   const status = h('p', { class: 'note' }, 'Checking this server...');
   api.health().then((r) => {
     status.textContent = r.builtin === 'checkpoint'
@@ -102,10 +190,5 @@ export function render(root, ctx) {
       ? 'This server was given DiagnosticsView XMLs (CPV_DEFAULTS_DIR) but cannot read them. Make the folder readable (chmod -R a+rX on it) and restart; see Setup.'
       : 'This server uses the starter rules shipped with cpinfo-viewer. To use DiagnosticsView\'s own rules, see Setup.';
   }).catch(() => { status.textContent = ''; });
-  body.append(h('h1', {}, 'How to use cpinfo-viewer'), status);
-  for (const [id, title, content] of SECTIONS) {
-    toc.append(h('a', { href: '#/howto', onclick: (e) => { e.preventDefault(); document.getElementById('howto-' + id)?.scrollIntoView({ behavior: 'smooth' }); } }, title));
-    body.append(h('section', { id: 'howto-' + id }, h('h2', {}, title), ...content()));
-  }
-  clear(root).append(h('div', { class: 'howto' }, toc, body));
+  guidePage(root, { route: '#/howto', heading: 'How to use cpinfo-viewer', intro: [status], sections: SECTIONS });
 }

@@ -1,0 +1,140 @@
+begin
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsnew for Virtual System lab-vsx-cluster on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+[lab-vsx1:]interface set dev eth1 address 192.168.140.41  netmask 255.255.255.0 mtu 1500 vr 0 cluster_ip 192.168.140.40 cluster_mask 255.255.255.0  
+[lab-vsx1:]interface set dev eth2 address 10.20.20.1  netmask 255.255.255.0 mtu 1500 vr 0   
+[lab-vsx2:]interface set dev eth1 address 192.168.140.42  netmask 255.255.255.0 mtu 1500 vr 0 cluster_ip 192.168.140.40 cluster_mask 255.255.255.0  
+[lab-vsx2:]interface set dev eth2 address 10.20.20.2  netmask 255.255.255.0 mtu 1500 vr 0   
+[lab-vsx1:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 0
+[lab-vsx1:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 0
+[lab-vsx2:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 0
+[lab-vsx2:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 0
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsnew for Virtual System vr-core on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+[lab-vsx1:]vs create vs 2 vr 2 name lab-vsx1_vr-core uid {0722B73D-B2F9-CC43-A254-85E6C7CDB5E3} instances 1 instances6 1 is_junction 1 is_bridge 0 cpu_usage 0 main_ip 192.168.196.1 sic_name CN=lab-vsx1_vr-core,O=Domain_A_Server..3zh5kr bw_limit 0 bw_guarantee 0 conn_limit 1000 masters_addresses 192.168.140.11 otp "x" cluster_name vr-core
+[lab-vsx2:]vs create vs 2 vr 2 name lab-vsx2_vr-core uid {4D067609-FCDA-124B-AF27-88D7B9F7FA2C} instances 1 instances6 1 is_junction 1 is_bridge 0 cpu_usage 0 main_ip 192.168.196.2 sic_name CN=lab-vsx2_vr-core,O=Domain_A_Server..3zh5kr bw_limit 0 bw_guarantee 0 conn_limit 1000 masters_addresses 192.168.140.11 otp "x" cluster_name vr-core
+[lab-vsx1:]interface set dev eth5 address 192.168.196.1  netmask 255.255.255.240 mtu 1500 vr 2 cluster_ip 172.16.30.1 cluster_mask 255.255.255.0  
+[lab-vsx2:]interface set dev eth5 address 192.168.196.2  netmask 255.255.255.240 mtu 1500 vr 2 cluster_ip 172.16.30.1 cluster_mask 255.255.255.0  
+[lab-vsx1:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 2
+[lab-vsx1:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 2
+[lab-vsx2:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 2
+[lab-vsx2:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 2
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsnew for Virtual System vsw-ext on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+[lab-vsx1:]vs create vs 1 vr 1 name lab-vsx1_vsw-ext uid {01212D43-FBE8-3244-B7A8-BF1CF836592D} instances 1 instances6 1 is_junction 1 is_bridge 1 cpu_usage 0 sic_name CN=lab-vsx1_vsw-ext,O=Domain_A_Server..3zh5kr bw_limit 0 bw_guarantee 0 conn_limit 1000 masters_addresses 192.168.140.11 otp "x" cluster_name vsw-ext
+[lab-vsx2:]vs create vs 1 vr 1 name lab-vsx2_vsw-ext uid {0A803CA7-9E8E-3D4E-92BB-33A733ABA6F5} instances 1 instances6 1 is_junction 1 is_bridge 1 cpu_usage 0 sic_name CN=lab-vsx2_vsw-ext,O=Domain_A_Server..3zh5kr bw_limit 0 bw_guarantee 0 conn_limit 1000 masters_addresses 192.168.140.11 otp "x" cluster_name vsw-ext
+[lab-vsx1:]bridge create name br1 type virtual_switch
+[lab-vsx1:]interface set dev br1 address 0.0.0.0 netmask 0.0.0.0 vr 1
+[lab-vsx2:]bridge create name br1 type virtual_switch
+[lab-vsx2:]interface set dev br1 address 0.0.0.0 netmask 0.0.0.0 vr 1
+[lab-vsx1:]interface set dev eth3 address 0.0.0.0  netmask 0.0.0.0 mtu 1500 vr 1   
+[lab-vsx1:]bridge attach name br1 dev eth3 type virtual_switch
+[lab-vsx2:]interface set dev eth3 address 0.0.0.0  netmask 0.0.0.0 mtu 1500 vr 1   
+[lab-vsx2:]bridge attach name br1 dev eth3 type virtual_switch
+[lab-vsx1:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 1
+[lab-vsx1:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 1
+[lab-vsx2:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 1
+[lab-vsx2:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 1
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vswrp for Virtual System lab-vsx-cluster on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsrt for Virtual System/Router lab-vsx-cluster on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+[lab-vsx1:]route set dest 192.168.140.0 netmask 255.255.255.0 metric 0 dev eth1 vr 0 
+[lab-vsx1:]route set dest 10.20.20.0 netmask 255.255.255.0 metric 0 dev eth2 vr 0 
+[lab-vsx2:]route set dest 192.168.140.0 netmask 255.255.255.0 metric 0 dev eth1 vr 0 
+[lab-vsx2:]route set dest 10.20.20.0 netmask 255.255.255.0 metric 0 dev eth2 vr 0 
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsnew for Virtual System vs-b on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+#Code for related VR lab-vsx1_vr-core
+#Code for related VR lab-vsx1_vsw-ext
+#Code for related VR lab-vsx1
+#Code for related VR lab-vsx2_vr-core
+#Code for related VR lab-vsx2_vsw-ext
+#Code for related VR lab-vsx2
+#Code for related VR lab-vsx1_vsbm-a
+#Code for related VR lab-vsx2_vsbm-a
+[lab-vsx1:]vs create vs 4 vr 4 name lab-vsx1_vs-b uid {62BF470B-15A4-A048-8A11-C86D0AEF6593} instances 1 instances6 0 is_junction 0 is_bridge 0 cpu_usage 0 sic_name CN=lab-vsx1_vs-b,O=Domain_B_Server..2spwsw bw_limit 0 bw_guarantee 0 conn_limit 50000 masters_addresses 192.168.140.12 otp "x" cluster_name vs-b
+[lab-vsx2:]vs create vs 4 vr 4 name lab-vsx2_vs-b uid {1BC3B4BA-209C-BB4E-8CFE-AE618F6112FB} instances 1 instances6 0 is_junction 0 is_bridge 0 cpu_usage 0 sic_name CN=lab-vsx2_vs-b,O=Domain_B_Server..2spwsw bw_limit 0 bw_guarantee 0 conn_limit 50000 masters_addresses 192.168.140.12 otp "x" cluster_name vs-b
+[lab-vsx1:]warp create name_a wrp256 name_b wrpj256 mac_id_a 0 mac_id_b 1
+[lab-vsx1:]interface set dev wrp256 address 192.168.196.1  netmask 255.255.255.240 mtu 1500 vr 4 cluster_ip 172.16.10.2 cluster_mask 255.255.255.0  
+[lab-vsx1:]warp create name_a wrp257 name_b wrpj257 
+[lab-vsx1:]interface set dev wrp257 address 192.168.196.17  netmask 255.255.255.255 mtu 1500 vr 4 cluster_ip 172.16.20.2 cluster_mask 255.255.255.255 remote_address 172.16.30.1 
+[lab-vsx1:]interface set dev wrpj257 address 192.168.196.1  netmask 255.255.255.255 mtu 1500 vr 2 cluster_ip 172.16.30.1 cluster_mask 255.255.255.255 remote_address 172.16.20.2 
+[lab-vsx1:]interface set dev wrpj256 address 0.0.0.0  netmask 0.0.0.0 mtu 1500 vr 1 cluster_ip 0.0.0.0 cluster_mask 0.0.0.0  
+[lab-vsx1:]bridge attach name br1 dev wrpj256 type virtual_switch
+[lab-vsx2:]warp create name_a wrp256 name_b wrpj256 mac_id_a 0 mac_id_b 1
+[lab-vsx2:]interface set dev wrp256 address 192.168.196.2  netmask 255.255.255.240 mtu 1500 vr 4 cluster_ip 172.16.10.2 cluster_mask 255.255.255.0  
+[lab-vsx2:]warp create name_a wrp257 name_b wrpj257 
+[lab-vsx2:]interface set dev wrp257 address 192.168.196.18  netmask 255.255.255.255 mtu 1500 vr 4 cluster_ip 172.16.20.2 cluster_mask 255.255.255.255 remote_address 172.16.30.1 
+[lab-vsx2:]interface set dev wrpj257 address 192.168.196.2  netmask 255.255.255.255 mtu 1500 vr 2 cluster_ip 172.16.30.1 cluster_mask 255.255.255.255 remote_address 172.16.20.2 
+[lab-vsx2:]interface set dev wrpj256 address 0.0.0.0  netmask 0.0.0.0 mtu 1500 vr 1 cluster_ip 0.0.0.0 cluster_mask 0.0.0.0  
+[lab-vsx2:]bridge attach name br1 dev wrpj256 type virtual_switch
+[lab-vsx1:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 4
+[lab-vsx1:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 4
+[lab-vsx2:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 4
+[lab-vsx2:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 4
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsnew for Virtual System vsbm-a on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+[lab-vsx1:]vs create vs 3 vr 3 name lab-vsx1_vsbm-a uid {15DB6DA0-F288-1E4A-85E9-9A71E9B30319} instances 1 instances6 1 is_junction 0 is_bridge 1 cpu_usage 0 sic_name CN=lab-vsx1_vsbm-a,O=Domain_A_Server..3zh5kr bw_limit 0 bw_guarantee 0 conn_limit 50000 masters_addresses 192.168.140.11 otp "x" cluster_name vsbm-a
+[lab-vsx2:]vs create vs 3 vr 3 name lab-vsx2_vsbm-a uid {F58F0272-8FB6-B148-9075-2F470EE870E5} instances 1 instances6 1 is_junction 0 is_bridge 1 cpu_usage 0 sic_name CN=lab-vsx2_vsbm-a,O=Domain_A_Server..3zh5kr bw_limit 0 bw_guarantee 0 conn_limit 50000 masters_addresses 192.168.140.11 otp "x" cluster_name vsbm-a
+[lab-vsx1:]bridge create name br3 type vs_bridge
+[lab-vsx1:]interface set dev br3 address 0.0.0.0 netmask 0.0.0.0 vr 3
+[lab-vsx2:]bridge create name br3 type vs_bridge
+[lab-vsx2:]interface set dev br3 address 0.0.0.0 netmask 0.0.0.0 vr 3
+[lab-vsx1:]vlan create tag 10 dev eth4
+[lab-vsx1:]interface set dev eth4.10 address 0.0.0.0  netmask 0.0.0.0 mtu 1500 vr 3   
+[lab-vsx1:]bridge attach name br3 dev eth4.10 type vs_bridge
+[lab-vsx1:]vlan create tag 20 dev eth4
+[lab-vsx1:]interface set dev eth4.20 address 0.0.0.0  netmask 0.0.0.0 mtu 1500 vr 3   
+[lab-vsx1:]bridge attach name br3 dev eth4.20 type vs_bridge
+[lab-vsx2:]vlan create tag 10 dev eth4
+[lab-vsx2:]interface set dev eth4.10 address 0.0.0.0  netmask 0.0.0.0 mtu 1500 vr 3   
+[lab-vsx2:]bridge attach name br3 dev eth4.10 type vs_bridge
+[lab-vsx2:]vlan create tag 20 dev eth4
+[lab-vsx2:]interface set dev eth4.20 address 0.0.0.0  netmask 0.0.0.0 mtu 1500 vr 3   
+[lab-vsx2:]bridge attach name br3 dev eth4.20 type vs_bridge
+[lab-vsx1:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 3
+[lab-vsx1:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 3
+[lab-vsx2:]route set funny 192.168.196.0 netmask 255.255.252.0 vr 3
+[lab-vsx2:]route6 set funny fd9a::1ffe:0:0:0 netmask ffff:ffff:ffff:ffff:ffff:: vr 3
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsrt for Virtual System/Router vr-core on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+[lab-vsx1:]route set dest 172.16.30.0 netmask 255.255.255.0 metric 0 dev eth5 vr 2 
+[lab-vsx2:]route set dest 172.16.30.0 netmask 255.255.255.0 metric 0 dev eth5 vr 2 
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsrt for Virtual System/Router vsw-ext on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsrt for Virtual System/Router vs-b on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+[lab-vsx1:]route set dest 172.16.10.0 netmask 255.255.255.0 metric 0 dev wrp256 vr 4 
+[lab-vsx1:]route set dest 172.16.20.2 netmask 255.255.255.255 metric 0 dev wrp257 vr 4 
+[lab-vsx1:]route set dest 0.0.0.0 netmask 0.0.0.0 metric 0 dev wrp257 vr 4 
+[lab-vsx1:]route set dest 172.16.20.2 netmask 255.255.255.255 metric 0 dev wrpj257 vr 2 
+[lab-vsx2:]route set dest 172.16.10.0 netmask 255.255.255.0 metric 0 dev wrp256 vr 4 
+[lab-vsx2:]route set dest 172.16.20.2 netmask 255.255.255.255 metric 0 dev wrp257 vr 4 
+[lab-vsx2:]route set dest 0.0.0.0 netmask 0.0.0.0 metric 0 dev wrp257 vr 4 
+[lab-vsx2:]route set dest 172.16.20.2 netmask 255.255.255.255 metric 0 dev wrpj257 vr 2 
+end
+#NCS Build 998000330 VSX_POLICY_PROGRESS
+#local.vsrt for Virtual System/Router vsbm-a on VSX GW lab-vsx-cluster created at  Tue Dec, 8 17:57:46 2026
+begin
+end

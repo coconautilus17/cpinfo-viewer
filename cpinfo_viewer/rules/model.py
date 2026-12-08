@@ -80,6 +80,7 @@ class InfoItem:
     regex: str
     append: bool = False
     conditions: list[Condition] = field(default_factory=list)
+    hidden: bool = False    # override: leave this line (tab + label) out of General info
 
 
 @dataclass
@@ -178,7 +179,7 @@ def from_dict(d: dict) -> Ruleset:
 
     def item(i: dict) -> InfoItem:
         return InfoItem(i["tab"], i["label"], i["section"], i.get("line"), i["regex"], bool(i.get("append")),
-                        [Condition(**c) for c in i.get("conditions", [])])
+                        [Condition(**c) for c in i.get("conditions", [])], bool(i.get("hidden")))
 
     return Ruleset(
         categories=[cat(c) for c in d.get("categories", [])],

@@ -1,0 +1,105 @@
+
+------------------------
+CTX List
+------------------------
+CTX00001
+CTX00002
+CTX00003
+CTX00004
+
+------------------------
+Context (CTX that was set)
+------------------------
+Current context is VSX Gateway lab-vsx1 (ID 0).
+
+------------------------
+VSX stat
+------------------------
+VSX Gateway Status
+==================
+Name:            lab-vsx1
+Access Control Policy: lab-vsx-cluster_VSX
+Installed at:     8Dec2026 17:59:32
+Threat Prevention Policy: <No Policy>
+SIC Status:      Trust
+
+Number of Virtual Systems allowed by license:          25
+Virtual Systems [active / configured]:                  3 / 3    
+Virtual Routers and Switches [active / configured]:     2 / 2    
+Total connections [current / limit]:                   26 / 46500
+
+Virtual Devices Status
+======================
+
+ ID  | Type & Name             | Access Control Policy | Installed at    | Threat Prevention Policy | SIC Stat
+-----+-------------------------+-----------------------+-----------------+--------------------------+---------
+   1 | W vsw-ext               | <Not Applicable>      |                 | <Not Applicable>         | Trust   
+   2 | R vr-core               | <Default Policy>      |  8Dec2026 17:53 | <No Policy>              | Trust   
+   3 | B vsbm-a                | LabVSBM               |  8Dec2026 17:58 | <No Policy>              | Trust   
+   4 | S vs-b                  | LabVSB                |  8Dec2026 17:59 | <No Policy>              | Trust   
+
+Type: S - Virtual System, B - Virtual System in Bridge mode,
+      R - Virtual Router, W - Virtual Switch.
+
+
+------------------------
+VSX stat -l
+------------------------
+
+VSID:            0   
+VRID:            0   
+Type:            VSX Gateway
+Name:            lab-vsx1
+Security Policy: lab-vsx-cluster_VSX
+Installed at:     8Dec2026 17:59:32
+SIC Status:      Trust
+Connections number: 26
+Connections peak:   70
+Connections limit:  14900
+
+VSID:            1   
+VRID:            1   
+Type:            Virtual Switch
+Name:            vsw-ext
+Security Policy: <Not Applicable>
+Installed at:                    
+SIC Status:      Trust
+Connections number: 0
+Connections peak:   0
+Connections limit:  900
+
+VSID:            2   
+VRID:            2   
+Type:            Virtual Router
+Name:            vr-core
+Security Policy: <Default Policy>
+Installed at:     8Dec2026 17:53:26
+SIC Status:      Trust
+Connections number: 0
+Connections peak:   1
+Connections limit:  900
+
+VSID:            3   
+VRID:            3   
+Type:            Virtual System in Bridge mode
+Name:            vsbm-a
+Security Policy: LabVSBM
+Installed at:     8Dec2026 17:58:47
+SIC Status:      Trust
+Connections number: 0
+Connections peak:   0
+Connections limit:  14900
+
+VSID:            4   
+VRID:            4   
+Type:            Virtual System
+Name:            vs-b
+Security Policy: LabVSB
+Installed at:     8Dec2026 17:59:11
+SIC Status:      Trust
+Connections number: 0
+Connections peak:   0
+Connections limit:  14900
+
+------------------------
+fwk.elg file

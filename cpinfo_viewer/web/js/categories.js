@@ -82,6 +82,7 @@ function select(cat, builtin, isNew) {
   const minHits = h('input', { class: 'field mono', value: String(cur.auto.min_hits || 3), disabled: ro, style: { width: '64px' }, 'aria-label': 'Minimum hits' });
   const members = h('div', { class: 'members' });
   const find = h('input', { class: 'field mono', placeholder: 'Search sections to add by hand', 'aria-label': 'Search sections to add', disabled: ro, style: { flex: 1 } });
+  const rx = h('input', { type: 'checkbox', disabled: ro, 'aria-label': 'Search as a regex' });
   const suggest = h('div', { class: 'preview pv-suggest hidden' });
   const preview = h('div', { class: 'preview' });
   const excludedBox = h('div', {});
@@ -136,20 +137,42 @@ function select(cat, builtin, isNew) {
   [kw, words, minHits].forEach((x) => { x.oninput = runPreview; });
   content.onchange = runPreview;
 
-  // add by hand: a live search over this cpinfo's sections; each match can be added, or all of them as one pattern
+  // add by hand: a live search over this cpinfo's sections; each match can be added, or all of them as one pattern.
+  // Regex mode: the typed pattern is matched by the server's own rule matcher (the preview endpoint), so what is
+  // listed here is exactly what the saved rule will pick, and an invalid pattern shows the server's message.
+  let suggestSeq = 0;
+  const addPattern = (pattern) => { cur.members.push({ name: pattern, regex: true }); find.value = ''; drawMembers(); runPreview(); drawSuggest(); };
   const drawSuggest = async () => {
-    const q = find.value.trim().toLowerCase();
-    suggest.classList.toggle('hidden', !q);
-    if (!q || !c.previewEntry) return;
+    const seq = ++suggestSeq;
+    const typed = find.value.trim();
+    suggest.classList.toggle('hidden', !typed);
+    if (!typed || !c.previewEntry) return;
     const secs = await sectionList(c.previewEntry);
-    const hits = secs.filter((s) => s.name.toLowerCase().includes(q) || s.path.toLowerCase().includes(q));
+    let hits;
+    if (rx.checked) {
+      let r;
+      try {
+        r = await api.previewCategory(c.previewEntry, { name: 'regex', members: [{ name: typed, regex: true }], auto: null, exclude: [] });
+      } catch (e) {
+        if (seq === suggestSeq) clear(suggest).append(h('div', { class: 'pv-head' }, h('b', {}, 'Not a valid pattern: '), h('span', { class: 'mono' }, e.message.replace(/^Category 'regex': /, ''))));
+        return;
+      }
+      const ids = new Set(r.ids);
+      hits = secs.filter((s) => ids.has(s.id));
+    } else {
+      const q = typed.toLowerCase();
+      hits = secs.filter((s) => s.name.toLowerCase().includes(q) || s.path.toLowerCase().includes(q));
+    }
+    if (seq !== suggestSeq) return;   // a newer keystroke already drew
     const fresh = hits.filter((s) => !inCat.has(s.id));
+    const addAll = rx.checked
+      ? h('button', { class: 'btn small', type: 'button', title: 'Adds this regex as one rule; it keeps matching in every cpinfo', onclick: () => addPattern(typed) }, 'Add this regex')
+      : fresh.length > 1 ? h('button', { class: 'btn small', type: 'button', title: 'Adds one rule that keeps matching this text in every cpinfo', onclick: () => {
+        addPattern('(?i)' + typed.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+      } }, `Add all ${fresh.length} as a pattern`) : null;
     clear(suggest).append(h('div', { class: 'row between pv-head' },
-      h('b', {}, `${hits.length} sections match "${find.value.trim()}"${hits.length ? `, ${fresh.length} not in the category yet` : ''}`),
-      fresh.length > 1 ? h('button', { class: 'btn small', type: 'button', title: 'Adds one rule that keeps matching this text in every cpinfo', onclick: () => {
-        cur.members.push({ name: '(?i)' + find.value.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), regex: true });
-        find.value = ''; drawMembers(); runPreview();
-      } }, `Add all ${fresh.length} as a pattern`) : null));
+      h('b', {}, `${hits.length} sections match ${rx.checked ? `/${typed}/` : `"${typed}"`}${hits.length ? `, ${fresh.length} not in the category yet` : ''}`),
+      addAll));
     for (const s of hits.slice(0, 200)) {
       const added = inCat.has(s.id);
       suggest.append(row(s.path, added ? 'in category' : '', added ? null : h('button', { class: 'btn small', type: 'button', onclick: () => {
@@ -160,15 +183,17 @@ function select(cat, builtin, isNew) {
   };
   find.oninput = debounce(drawSuggest, 150);
   find.onkeydown = (e) => { if (e.key === 'Escape') { find.value = ''; drawSuggest(); } };
+  rx.onchange = () => {
+    find.placeholder = rx.checked ? 'Regex on section names, e.g. ^/var/log/messages(\\.\\d+)?$' : 'Search sections to add by hand';
+    drawSuggest();
+  };
 
   const save = async () => {
     const cat = collect();
     if (!cat.name) { toast('Give the category a name.'); return; }
-    const ov = JSON.parse(JSON.stringify(c.prof.overrides));
-    ov.categories = (ov.categories || []).filter((x) => x.name !== (c.sel.originalName || cat.name) && x.name !== cat.name);
-    ov.categories.push({ name: cat.name, members: cat.members, auto: cat.auto, exclude: cur.exclude, replace: true, hidden: false });
     try {
-      await api.saveProfile(c.prof.name, ov);
+      await api.putCategory(c.prof.name, c.sel.originalName || cat.name,
+        { name: cat.name, members: cat.members, auto: cat.auto, exclude: cur.exclude, replace: true, hidden: false }, c.prof.version);
       toast('Saved. Previous version kept in History.');
       c.prof = await api.profile(c.prof.name);
       c.sel = { cat: c.prof.effective.categories.find((x) => x.name === cat.name), builtin: false, isNew: false };
@@ -178,9 +203,7 @@ function select(cat, builtin, isNew) {
   const remove = async () => {
     const ok = await dialog('Delete this category?', h('p', {}, `${cur.name} is removed from profile ${c.prof.name}. History keeps the old version.`), [['Cancel', false], ['Delete', true, 'primary']]);
     if (!ok) return;
-    const ov = JSON.parse(JSON.stringify(c.prof.overrides));
-    ov.categories = (ov.categories || []).filter((x) => x.name !== cur.name);
-    try { await api.saveProfile(c.prof.name, ov); c.prof = await api.profile(c.prof.name); c.sel = null; draw(); } catch (e) { toast(e.message); }
+    try { await api.deleteCategory(c.prof.name, cur.name, c.prof.version); c.prof = await api.profile(c.prof.name); c.sel = null; draw(); } catch (e) { toast(e.message); }
   };
   const duplicate = async () => {
     if (c.prof.readonly) { toast('Default is read-only: make a profile first (New profile).'); return; }
@@ -201,7 +224,7 @@ function select(cat, builtin, isNew) {
     h('div', { class: 'row' }, h('label', { class: 'check' }, content, 'Also match section content, at least'), minHits, h('span', {}, 'hits per section')),
     hint('Anything picked up here that you do not want: press Exclude next to it in the preview.'),
     h('h2', {}, 'Add by hand'),
-    !ro ? h('div', { class: 'row' }, find) : null,
+    !ro ? h('div', { class: 'row' }, find, h('label', { class: 'check', title: 'Type a regular expression (Python syntax; DiagnosticsView (?<name>...) groups work too). It is added as typed, not escaped.' }, rx, 'Regex')) : null,
     suggest,
     members,
     h('div', { class: 'row between' }, h('h2', {}, 'Preview'), h('div', { class: 'row' }, pvCount, entrySel)),
@@ -232,19 +255,28 @@ async function treeNames(entryId) {
   return map;
 }
 
+// New profile: empty (built-in rules only) or a copy of any profile, the shared global one or a personal one
 async function newProfile() {
   const c = C;
   const name = h('input', { class: 'field', placeholder: 'your-name', 'aria-label': 'Profile name' });
-  const copy = h('input', { type: 'checkbox' }); copy.checked = !c.prof.readonly;
+  let list = [];
+  try { list = await api.profiles(); } catch { /* offer the current one only */ }
+  const from = h('select', { class: 'field', 'aria-label': 'Start from' },
+    new Option('Empty: built-in rules only', 'default'),
+    list.filter((p) => p.name !== 'default').map((p) => new Option(`Copy of ${p.name}${p.shared ? ' (shared)' : ''}`, p.name)));
+  from.value = c.prof.name !== 'default' && list.some((p) => p.name === c.prof.name) ? c.prof.name : 'default';
   const ok = await dialog('New profile', h('div', { style: { display: 'grid', gap: '8px' } }, name,
-    !c.prof.readonly ? h('label', { class: 'check' }, copy, `Start from a copy of ${c.prof.name}`) : null,
-    h('div', { class: 'muted', style: { fontSize: '13px' } }, 'Letters, digits, dots, dashes, underscores. Everyone on the server can use and edit it; your choice of profile is remembered in this browser only.')),
+    h('label', { class: 'muted', style: { fontSize: '13px' } }, 'Start from'), from,
+    h('div', { class: 'muted', style: { fontSize: '13px' } }, 'A copy takes everything in that profile: categories, general info lines, tables, viewers and CPView sections. '
+      + 'After that the two are independent. Names: letters, digits, dots, dashes, underscores. Everyone on the server can use and edit it; '
+      + 'your choice of profile is remembered in this browser only.')),
   [['Cancel', false], ['Create', true, 'primary']]);
   if (!ok) return;
   try {
-    await api.createProfile(name.value.trim(), copy.checked ? c.prof.name : 'default');
+    await api.createProfile(name.value.trim(), from.value);
     await refreshProfiles(name.value.trim());
     render(clear(c.root), c.ctx);
+    toast(from.value === 'default' ? `Created ${name.value.trim()}.` : `Created ${name.value.trim()} as a copy of ${from.value}.`, 3000);
   } catch (e) { toast(e.message, 4000); }
 }
 

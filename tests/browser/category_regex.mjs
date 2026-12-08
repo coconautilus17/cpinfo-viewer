@@ -1,0 +1,43 @@
+// Manual browser check: the Add-by-hand Regex toggle (server-matched list, invalid-pattern message, Add this regex, Save).
+// Needs a profile named qc-rx (POST /api/profiles {"name":"qc-rx","copy_from":"default"}) and a library entry; delete the profile afterwards.
+//   node tests/browser/category_regex.mjs <cdp-port> <entry-id> [base-url]
+const [port, entry, base = 'http://localhost:4434'] = process.argv.slice(2);
+const targets = await (await fetch(`http://127.0.0.1:${port}/json`)).json();
+const ws = new WebSocket(targets.find((t) => t.type === 'page').webSocketDebuggerUrl);
+await new Promise((r) => ws.addEventListener('open', r));
+let id = 0; const wait = new Map(); const errs = [];
+ws.addEventListener('message', (m) => { const d = JSON.parse(m.data); if (d.method === 'Runtime.exceptionThrown') errs.push(d.params.exceptionDetails.exception?.description); if (wait.has(d.id)) { wait.get(d.id)(d); wait.delete(d.id); } });
+const cmd = (method, params = {}) => new Promise((r) => { const i = ++id; wait.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+const ev = async (e) => { const r = (await cmd('Runtime.evaluate', { expression: e, returnByValue: true, awaitPromise: true })).result; if (r.exceptionDetails) throw new Error(r.exceptionDetails.exception?.description); return r.result.value; };
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+await cmd('Runtime.enable');
+await cmd('Page.navigate', { url: `${base}/#/library` }); await sleep(1500);
+await ev(`localStorage.setItem('cpv.prefs', JSON.stringify({ profile: 'qc-rx', lastEntry: ${JSON.stringify(entry)} })); location.hash = '#/categories'; location.reload(); true`);
+for (let i = 0; i < 40 && !(await ev(`!!document.querySelector('.cat-list')`)); i++) await sleep(250);
+await sleep(500);
+const btnByText = (t) => `[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(t)})`;
+const setVal = (label, v) => ev(`(() => { const i = document.querySelector('[aria-label=${JSON.stringify(label)}]'); i.value = ${JSON.stringify(v)}; i.dispatchEvent(new Event('input')); return true; })()`);
+const head = () => ev(`document.querySelector('.pv-suggest .pv-head')?.textContent`);
+const rows = () => ev(`[...document.querySelectorAll('.pv-suggest .pv-row .pv-name')].map((x) => x.textContent)`);
+const log = (k, v) => console.log(k.padEnd(30), typeof v === 'string' ? v : JSON.stringify(v).slice(0, 400));
+await ev(`${btnByText('+ New category')}.click()`); await sleep(500);
+await setVal('Category name', 'QC RX');
+await setVal('Search sections to add', '^/var/log/messages'); await sleep(700);
+log('plain "^/var/log/messages"', await head());
+await ev(`(() => { const c = document.querySelector('[aria-label="Search as a regex"]'); c.checked = true; c.dispatchEvent(new Event('change')); return true; })()`); await sleep(900);
+log('placeholder', await ev(`document.querySelector('[aria-label="Search sections to add"]').placeholder`));
+log('regex head', await head());
+log('regex rows', await rows());
+await setVal('Search sections to add', 'messages('); await sleep(900);
+log('invalid head', await head());
+await setVal('Search sections to add', '^/var/log/messages(\\.\\d+)?$'); await sleep(900);
+log('regex 2 head', await head());
+log('regex 2 rows', await rows());
+await ev(`${btnByText('Add this regex')}.click()`); await sleep(1200);
+log('hand rules', await ev(`[...document.querySelectorAll('.members .m')].map((m) => m.textContent)`));
+log('preview count', await ev(`document.querySelector('.cat-edit .row.between .mono.muted')?.textContent`));
+await ev(`${btnByText('Save')}.click()`); await sleep(1200);
+const saved = await (await fetch(`${base}/api/profiles/qc-rx`)).json();
+log('saved override', saved.overrides.categories.find((c) => c.name === 'QC RX'));
+log('page errors', errs);
+process.exit(0);

@@ -26,7 +26,13 @@ from . import config
 from . import storage
 from .config import Settings
 from .rules import xmlio
-from .rules.model import Ruleset, from_dict, to_dict, validate
+from dataclasses import fields, replace
+
+from .rules.model import Category, CpvCategory, Ruleset, from_dict, to_dict, validate
+
+class Conflict(Exception):
+    """A save was based on a version that is no longer the latest (someone else saved in between)."""
+
 
 STARTER_DIR = Path(__file__).resolve().parent / "starter_profile"
 DEFAULT = "default"
@@ -36,6 +42,14 @@ NAME_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+STARTER_CPVIEW_DIR = Path(__file__).resolve().parent / "cpview_starter"
+
+
+def starter_cpview() -> list:
+    """The user-defined CPView sections cpinfo-viewer ships (an unchanged copy, for "Restore starter sections")."""
+    return xmlio.load_overrides_dir(STARTER_CPVIEW_DIR).cpview if STARTER_CPVIEW_DIR.is_dir() else []
 
 
 def seed_global(bundled: Path, target: Path) -> bool:
@@ -161,6 +175,13 @@ class ProfileStore:
             return self.builtin()
         return xmlio.merge(self.builtin(), self.overrides(name))
 
+    def version(self, name: str) -> int:
+        """Latest saved version number (0: nothing saved yet). Pass it back as base_version to detect lost updates."""
+        with self._lock:
+            self._require(name)
+            return self._con.execute("select coalesce(max(version), 0) from profile_versions where name=?",
+                                     (name,)).fetchone()[0]
+
     def history(self, name: str) -> list[dict]:
         with self._lock:
             self._require(name)
@@ -182,24 +203,106 @@ class ProfileStore:
             src = self.overrides(copy_from)
             self._con.execute("insert into profiles values (?,?)", (name, _now()))
             self._con.commit()
-            if copy_from != DEFAULT and (src.categories or src.info or src.tables or src.viewers or src.facts):
+            if copy_from != DEFAULT and any(getattr(src, f.name) for f in fields(src)):   # every part, cpview too
                 self.save(name, src)
 
-    def save(self, name: str, overrides: Ruleset) -> int:
+    def _check_base(self, name: str, base_version: int | None) -> None:
+        if base_version is not None and (cur := self.version(name)) != base_version:
+            raise Conflict(f"Profile {name!r} is at version {cur}, not {base_version}: it was saved by someone else "
+                           "in the meantime. Read it again and redo the change.")
+
+    def save(self, name: str, overrides: Ruleset, base_version: int | None = None) -> int:
         if name == DEFAULT:
             raise PermissionError("The default profile is read-only. Copy it to a new profile to customize.")
         validate(overrides)
         with self._lock:
             self._require(name)
+            self._check_base(name, base_version)
             if name == GLOBAL:
                 self._write_global(overrides)
-            cur = self._con.execute("select coalesce(max(version), 0) from profile_versions where name=?",
-                                    (name,)).fetchone()[0]
-            v = cur + 1
+            v = self.version(name) + 1
             self._con.execute("insert into profile_versions values (?,?,?,?)",
                               (name, v, _now(), json.dumps(to_dict(overrides))))
             self._con.commit()
         return v
+
+    def _put_named(self, name: str, part: str, item, replaces: str | None, base_version: int | None) -> int:
+        """Save one named override in a list of the profile (categories, cpview): drops any override named
+        item.name or `replaces` (a rename), then adds item."""
+        with self._lock:
+            ov = self.overrides(name)
+            drop = {item.name, replaces or item.name}
+            items = getattr(ov, part)
+            at = next((i for i, x in enumerate(items) if x.name in drop), len(items))   # an edit keeps its place
+            rest = [x for x in items if x.name not in drop]
+            setattr(ov, part, rest[:at] + [item] + rest[at:])
+            return self.save(name, ov, base_version)
+
+    def _delete_named(self, name: str, part: str, item_name: str, what: str, base_version: int | None) -> int:
+        with self._lock:
+            ov = self.overrides(name)
+            if not any(x.name == item_name for x in getattr(ov, part)):
+                raise KeyError(f"Profile {name!r} has no {what} named {item_name!r}")
+            setattr(ov, part, [x for x in getattr(ov, part) if x.name != item_name])
+            return self.save(name, ov, base_version)
+
+    def put_category(self, name: str, cat: Category, replaces: str | None = None,
+                     base_version: int | None = None) -> int:
+        """Save one category override (cat.name, or a rename of `replaces`)."""
+        return self._put_named(name, "categories", cat, replaces, base_version)
+
+    def delete_category(self, name: str, cat_name: str, base_version: int | None = None) -> int:
+        """Drop the override named cat_name (a built-in category of that name shows as built in again)."""
+        return self._delete_named(name, "categories", cat_name, "category override", base_version)
+
+    def put_cpview_section(self, name: str, section: CpvCategory, replaces: str | None = None,
+                           base_version: int | None = None) -> int:
+        """Save one user-defined CPView section (a named set of charts). Predefined sections keep their
+        names: a profile section with such a name would merge into it instead of standing on its own."""
+        builtin = {c.name for c in self.builtin().cpview}
+        if section.name in builtin:
+            raise ValueError(f"{section.name!r} is a predefined CPView section; give yours another name.")
+        if not section.name.strip() or not section.series:
+            raise ValueError("A CPView section needs a name and at least one chart.")
+        return self._put_named(name, "cpview", section, replaces, base_version)
+
+    def delete_cpview_section(self, name: str, section: str, base_version: int | None = None) -> int:
+        return self._delete_named(name, "cpview", section, "user-defined CPView section", base_version)
+
+    def missing_starter_cpview(self, name: str) -> list[str]:
+        """Starter CPView sections (shipped with cpinfo-viewer) the profile does not have, by name."""
+        have = {c.name for c in self.overrides(name).cpview}
+        return [c.name for c in starter_cpview() if c.name not in have]
+
+    def restore_starter_cpview(self, name: str, base_version: int | None = None) -> tuple[list[str], int]:
+        """Add back the starter CPView sections the profile lacks (sections it has, edited or not, stay as they
+        are). Returns the names added and the profile's version."""
+        with self._lock:
+            ov = self.overrides(name)
+            have = {c.name for c in ov.cpview}
+            add = [c for c in starter_cpview() if c.name not in have]
+            if not add:
+                self._check_base(name, base_version)
+                return [], self.version(name)
+            ov.cpview = ov.cpview + add
+            return [c.name for c in add], self.save(name, ov, base_version)
+
+    def set_info_hidden(self, name: str, tab: str, label: str, hidden: bool, base_version: int | None = None) -> int:
+        """Hide or show one General info line (tab + label). Hiding stores the line's items with hidden set;
+        showing again drops that override when it only hid the built-in line, so the built-in rule applies."""
+        with self._lock:
+            ov = self.overrides(name)
+            key = (tab, label)
+            mine = [i for i in ov.info if (i.tab, i.label) == key]
+            base = [i for i in self.builtin().info if (i.tab, i.label) == key]
+            if not mine and not base:
+                raise KeyError(f"No General info line {label!r} in tab {tab!r}")
+            items = [replace(i, hidden=hidden) for i in (mine or base)]
+            if not hidden and items == base:
+                items = []          # the override only hid the built-in line: drop it
+            rest = [i for i in ov.info if (i.tab, i.label) != key]
+            ov.info = rest + items
+            return self.save(name, ov, base_version)
 
     def restore(self, name: str, version: int) -> int:
         with self._lock:

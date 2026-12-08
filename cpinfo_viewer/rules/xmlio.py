@@ -63,7 +63,8 @@ def _load_info(root: ET.Element) -> list[InfoItem]:
                 line=int(line) if line.isdigit() else None, regex=it.get("regex", "(.*)"),
                 append=_bool(it.get("append")),
                 conditions=[Condition(c.get("type", "Exactly"), c.get("value", ""), c.get("text", ""))
-                            for c in it.findall("condition")]))
+                            for c in it.findall("condition")],
+                hidden=_bool(it.get("hidden"))))
     return out
 
 
@@ -268,6 +269,8 @@ def _dump_items(items: list[InfoItem]) -> ET.Element:
             a["line"] = str(i.line)
         a["regex"] = i.regex
         a["append"] = _t(i.append)
+        if i.hidden:
+            a["hidden"] = "true"   # cpinfo-viewer only; DiagnosticsView ignores it
         el = ET.SubElement(tabs[i.tab], "item", a)
         for c in i.conditions:
             ET.SubElement(el, "condition", {"type": c.type, "value": c.value, "text": c.text})

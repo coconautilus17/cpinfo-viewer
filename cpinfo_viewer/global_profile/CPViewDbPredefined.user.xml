@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<categories>
+  <category name="Drops: where packets are lost">
+    <series name="Rulebase drops" table="fw_network_stats" axis_x="Timestamp" axis_y="drop_reason_rulebase" type="Line" />
+    <series name="General drops" table="fw_network_stats" axis_x="Timestamp" axis_y="drop_reason_general" type="Line" />
+    <series name="CoreXL queue drops" table="fw_network_stats" axis_x="Timestamp" axis_y="drop_reason_corexl_queue" type="Line" />
+    <series name="Capacity drops" table="fw_network_stats" axis_x="Timestamp" axis_y="drop_reason_capacity" type="Line" />
+    <series name="SecureXL drops" table="fw_network_stats" axis_x="Timestamp" axis_y="drop_reason_sxl" type="Line" />
+    <series name="First packet not SYN" table="fw_network_stats" axis_x="Timestamp" axis_y="first_packets_not_syn" type="Line" />
+    <series name="Drops by reason" table="fwdrop_drop_resaons_tab" axis_x="Timestamp" axis_y="count" identifier="reason" type="Line" />
+    <series name="Interface TX drops" table="UM_STAT_UM_HW_UM_IF_ERR_STATISTICS_TABLE" axis_x="Timestamp" axis_y="if_tx_drops" identifier="if_name" type="Line" />
+    <series name="Interface TX errors" table="UM_STAT_UM_HW_UM_IF_ERR_STATISTICS_TABLE" axis_x="Timestamp" axis_y="if_tx_errors" identifier="if_name" type="Line" />
+    <series name="Backplane queue drops" table="ipsctl_host_stats" axis_x="Timestamp" axis_y="backplane_queue_drops" type="Line" />
+    <series name="CoreXL enqueue failures" table="fwmultik_dispatcher_vs_stats_enqueue_fail_enqueue_fail_stats_table" axis_x="Timestamp" axis_y="value" identifier="name" type="Line" />
+  </category>
+  <category name="Acceleration paths">
+    <series name="Accelerated packets %" table="fw_network_stats" axis_x="Timestamp" axis_y="accel_pkts_percent" type="Line" />
+    <series name="Fast path packets %" table="fw_network_stats" axis_x="Timestamp" axis_y="fast_path_pkts_percent" type="Line" />
+    <series name="Slow path (F2F) packets %" table="fw_network_stats" axis_x="Timestamp" axis_y="slow_path_pkts_percent" type="Line" />
+    <series name="Medium path (PSL XL) packets %" table="fw_network_stats" axis_x="Timestamp" axis_y="pslxl_pkts_percent" type="Line" />
+    <series name="Accelerated connections %" table="fw_network_stats" axis_x="Timestamp" axis_y="accel_conns_percent" type="Line" />
+    <series name="Not accelerated, by reason" table="securexl_offload_non_accel" axis_x="Timestamp" axis_y="count" identifier="reason" type="Line" />
+    <series name="Template creation failures %" table="templates_p_network_stats" axis_x="Timestamp" axis_y="tmpl_fail_creation_amount" type="Line" />
+  </category>
+  <category name="Kernel memory">
+    <series name="Kernel memory used %" table="fw_memory" axis_x="Timestamp" axis_y="used_kernel_mem_percentage" type="Line" />
+    <series name="kmem used (bytes)" table="kernel_memory_kmem" axis_x="Timestamp" axis_y="used_bytes" type="Line" />
+    <series name="kmem failed allocations" table="kernel_memory_kmem" axis_x="Timestamp" axis_y="failed_alloc" type="Line" />
+    <series name="hmem failed allocations" table="kernel_memory_hmem" axis_x="Timestamp" axis_y="failed_alloc" type="Line" />
+    <series name="smem failed allocations" table="kernel_memory_smem" axis_x="Timestamp" axis_y="failed_alloc" type="Line" />
+  </category>
+  <category name="CPU interrupts and spikes">
+    <series name="Interrupts per core" table="UM_STAT_UM_CPU_UM_CPU_ORDERED_TABLE" axis_x="Timestamp" axis_y="cpu_interrupts" identifier="name_of_cpu" type="Line" />
+    <series name="CPU spikes" table="spike_detective_cpu_spike" axis_x="Timestamp" axis_y="total_cpu_spikes" type="Line" />
+    <series name="CPU spike average usage %" table="spike_detective_cpu_spike" axis_x="Timestamp" axis_y="average_cpu_spikes_usage" type="Line" />
+    <series name="Thread spikes" table="spike_detective_thread_spike" axis_x="Timestamp" axis_y="total_thread_spikes" type="Line" />
+  </category>
+  <category name="Disk I/O">
+    <series name="Utilization %" table="UM_STAT_UM_IOSTAT_UM_IOSTAT_TABLE" axis_x="Timestamp" axis_y="util" identifier="device_name" type="Line" />
+    <series name="Latency (await, ms)" table="UM_STAT_UM_IOSTAT_UM_IOSTAT_TABLE" axis_x="Timestamp" axis_y="await" identifier="device_name" type="Line" />
+    <series name="Write KB/s" table="UM_STAT_UM_IOSTAT_UM_IOSTAT_TABLE" axis_x="Timestamp" axis_y="wkbs" identifier="device_name" type="Line" />
+    <series name="Read KB/s" table="UM_STAT_UM_IOSTAT_UM_IOSTAT_TABLE" axis_x="Timestamp" axis_y="rkbs" identifier="device_name" type="Line" />
+  </category>
+  <category name="Processes (leaks)">
+    <series name="Top processes by CPU %" table="UM_STAT_UM_PROC_UM_TOP_PROC_TABLE_BY_CPU" axis_x="Timestamp" axis_y="top_proc_usage" identifier="top_proc_name" type="Line" />
+    <series name="Top processes by RAM (bytes)" table="UM_STAT_UM_PROC_UM_TOP_PROC_TABLE_BY_MEM" axis_x="Timestamp" axis_y="top_proc_used_ram_bytes" identifier="top_proc_name" type="Line" />
+    <series name="Open files per process" table="UM_STAT_UM_PROC_UM_TOP_PROC_TABLE_BY_MEM" axis_x="Timestamp" axis_y="top_proc_fd_amount" identifier="top_proc_name" type="Line" />
+  </category>
+  <category name="VPN health">
+    <series name="Encryption errors" table="vpn_general" axis_x="Timestamp" axis_y="encryption_errors" type="Line" />
+    <series name="Decryption errors" table="vpn_general" axis_x="Timestamp" axis_y="decryption_errors" type="Line" />
+    <series name="ESP decryption errors" table="vpn_ipsec_errors" axis_x="Timestamp" axis_y="esp_decryption_errors" type="Line" />
+    <series name="Replay errors" table="vpn_ipsec_errors" axis_x="Timestamp" axis_y="replay_errors" type="Line" />
+    <series name="Unknown SPI errors" table="vpn_ipsec_errors" axis_x="Timestamp" axis_y="unknown_spi_errors" type="Line" />
+    <series name="Concurrent IKE peers" table="vpn_ike_sas" axis_x="Timestamp" axis_y="concurrent_ike_peers" type="Line" />
+    <series name="IKE: no response from peer" table="vpn_us_ike_errors" axis_x="Timestamp" axis_y="no_response_from_peer" type="Line" />
+    <series name="IKE: proposal mismatch" table="vpn_us_ike_errors" axis_x="Timestamp" axis_y="proposal_mismatch" type="Line" />
+    <series name="IKE: pre-shared key mismatch" table="vpn_us_ike_errors" axis_x="Timestamp" axis_y="preshared_key_mismatch" type="Line" />
+    <series name="vpnd restarts" table="vpn_general" axis_x="Timestamp" axis_y="vpnd_restarts" type="Line" />
+    <series name="iked restarts" table="vpn_general" axis_x="Timestamp" axis_y="iked_restarts" type="Line" />
+  </category>
+  <category name="Management server">
+    <series name="FWM main loop utilization %" table="cpview_mgmt_FWM" axis_x="Timestamp" axis_y="mainloop_utilization" type="Line" />
+    <series name="Log rate" table="cpview_logging_rate" axis_x="Timestamp" axis_y="log_rate" type="Line" />
+    <series name="Log rate (10 min)" table="cpview_logging_rate" axis_x="Timestamp" axis_y="log_rate_10min" type="Line" />
+    <series name="Index rate" table="cpview_index_rate" axis_x="Timestamp" axis_y="index_rate" type="Line" />
+  </category>
+</categories>

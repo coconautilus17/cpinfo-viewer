@@ -1,0 +1,216 @@
+{
+ "available": true,
+ "kind": "mds",
+ "title": "MLM lab-mlm",
+ "this": "lab-mlm",
+ "nodes": [
+  {
+   "id": "lab-mlm",
+   "name": "lab-mlm",
+   "roles": [
+    "mlm"
+   ],
+   "tier": "mds",
+   "cls": "MDS server",
+   "ip": "",
+   "version": "",
+   "sic": {
+    "name": "CN=cp_mgmt_lab-mlm,O=lab-mds..2ysg3a",
+    "state": "",
+    "error_code": ""
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": true,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPshrd-R82/registry/HKLM_registry.data",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "lab-mds",
+   "name": "lab-mds",
+   "roles": [
+    "mds"
+   ],
+   "tier": "mds",
+   "cls": "MDS server",
+   "ip": "192.168.140.10",
+   "version": "",
+   "sic": {},
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "primary MDS (from the registry ICAdn / ICAip)",
+   "source": "/opt/CPshrd-R82/registry/HKLM_registry.data",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "Domain_A_LogServer",
+   "name": "Domain_A_LogServer",
+   "roles": [
+    "domain_log_server"
+   ],
+   "tier": "servers",
+   "cls": "domain log server",
+   "ip": "192.168.140.21",
+   "version": "",
+   "sic": {},
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPmds-R82/conf/mdsdb/webservices_cmas_ports.conf",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "Domain_A_Server",
+   "name": "Domain_A_Server",
+   "roles": [
+    "domain_server"
+   ],
+   "tier": "management",
+   "cls": "domain server",
+   "ip": "",
+   "version": "",
+   "sic": {},
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "domain server (from its log server's SIC session cache)",
+   "source": "FWDIR directory listing",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "Domain_B_LogServer",
+   "name": "Domain_B_LogServer",
+   "roles": [
+    "domain_log_server"
+   ],
+   "tier": "servers",
+   "cls": "domain log server",
+   "ip": "192.168.140.22",
+   "version": "",
+   "sic": {},
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPmds-R82/conf/mdsdb/webservices_cmas_ports.conf",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "Domain_B_Server",
+   "name": "Domain_B_Server",
+   "roles": [
+    "domain_server"
+   ],
+   "tier": "management",
+   "cls": "domain server",
+   "ip": "",
+   "version": "",
+   "sic": {},
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "domain server (from its log server's SIC session cache)",
+   "source": "FWDIR directory listing",
+   "state": "",
+   "is_global": false
+  },
+  {
+   "id": "lab-sme",
+   "name": "lab-sme",
+   "roles": [
+    "smartevent",
+    "log_server"
+   ],
+   "tier": "management",
+   "cls": "host_ckp",
+   "ip": "192.168.140.30",
+   "version": "R82",
+   "sic": {
+    "name": "CN=lab-sme,O=lab-mds..2ysg3a",
+    "state": "communicating",
+    "error_code": "0"
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "",
+   "source": "/opt/CPmds-R82/conf/objects_5_0.C",
+   "state": "",
+   "is_global": true
+  }
+ ],
+ "edges": [
+  {
+   "from": "lab-mlm",
+   "to": "lab-mds",
+   "kind": "managed_by",
+   "source": "/opt/CPshrd-R82/registry/HKLM_registry.data"
+  },
+  {
+   "from": "Domain_A_LogServer",
+   "to": "lab-mlm",
+   "kind": "hosted_on",
+   "source": "/opt/CPmds-R82/conf/mdsdb/webservices_cmas_ports.conf"
+  },
+  {
+   "from": "Domain_A_LogServer",
+   "to": "Domain_A_Server",
+   "kind": "managed_by",
+   "source": "FWDIR directory listing"
+  },
+  {
+   "from": "Domain_B_LogServer",
+   "to": "lab-mlm",
+   "kind": "hosted_on",
+   "source": "/opt/CPmds-R82/conf/mdsdb/webservices_cmas_ports.conf"
+  },
+  {
+   "from": "Domain_B_LogServer",
+   "to": "Domain_B_Server",
+   "kind": "managed_by",
+   "source": "FWDIR directory listing"
+  },
+  {
+   "from": "lab-sme",
+   "to": "lab-mds",
+   "kind": "managed_by",
+   "source": "/opt/CPmds-R82/conf/objects_5_0.C"
+  }
+ ],
+ "findings_count": {
+  "error": 0,
+  "warn": 0,
+  "note": 0
+ },
+ "sources": [
+  "/opt/CPmds-R82/conf/objects_5_0.C",
+  "/opt/CPmds-R82/conf/mdsdb/webservices_cmas_ports.conf",
+  "FWDIR directory listing",
+  "/opt/CPshrd-R82/registry/HKLM_registry.data"
+ ],
+ "notes": [
+  "Hosted domain servers (or an MLM's domain log servers) come from webservices_cmas_ports.conf; other MDS servers and each log server's domain from the SIC session cache, so a server this one has not talked to recently is missing. Each domain's gateways are in that domain's cpinfo (cpinfo -c <domain server>)."
+ ]
+}

@@ -23,3 +23,14 @@ assert.deepEqual(nameMatches(names, '  ', 'word'), []);
 const hits = [{ section_id: 3, line: 9 }, { section_id: 1, line: 2 }, { section_id: 3, line: 12 }];
 assert.deepEqual(contentGroups(hits).map(([sid, l]) => [sid, l.map((x) => x.line)]), [[3, [9, 12]], [1, [2]]]);
 console.log('hits ok');
+
+// regex: one pattern on the name as it is; case-sensitive unless (?i); an unreadable pattern matches nothing
+{
+  const n = [[1, '/var/log/messages.1'], [2, '/var/log/Fwk.elg'], [3, '/var/log/messages'], [4, 'fwk_crash']];
+  assert.deepEqual(nameMatches(n, 'messages\\.\\d$', 'regex'), [1]);
+  assert.deepEqual(nameMatches(n, 'fwk', 'regex'), [4]);
+  assert.deepEqual(nameMatches(n, '(?i)fwk', 'regex'), [2, 4]);
+  assert.deepEqual(nameMatches(n, '(?i)fwk', 'regex', new Set([4])), [4]);
+  assert.deepEqual(nameMatches(n, '(unclosed', 'regex'), []);
+  assert.deepEqual(nameMatches(n, '  ', 'regex'), []);
+}

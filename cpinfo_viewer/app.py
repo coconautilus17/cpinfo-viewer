@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -11,10 +12,15 @@ from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.routing import APIRoute
+from pydantic import BaseModel, Field
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import cpview, policy, sqlite_view
+from . import cpview, policy, sqlite_view, topology, watchdog
 from .config import Settings
 from .formats import FormatError
 from .index import SearchNotReady
@@ -22,23 +28,112 @@ from . import storage
 from .inbox import Watcher
 from .retention import Janitor
 from .library import Library, NotReady
-from .profiles import DEFAULT, ProfileStore
+from .profiles import DEFAULT, Conflict, ProfileStore
 from .shares import ShareStore
 from .rules import categories as categories_mod
 from .rules import general_info, tables, viewers
-from .rules.model import RuleError, from_dict, to_dict
+from .rules.model import Category, CpvCategory, RuleError, Ruleset, from_dict, to_dict, validate
 
 WEB = Path(__file__).resolve().parent / "web"
 MAX_LINES = 5000
+REGEX_SEARCH_S = 20          # time budget for one regex search request (all cpinfos together)
+SEARCH_MODES = ("word", "contains", "regex")
+
+API_DESCRIPTION = """\
+JSON API behind the cpinfo-viewer web page: everything the page does goes through it.
+The full guide with examples is docs/api.md in the repository.
+
+**Conventions**
+- Errors are JSON `{"error": "message"}`: 400 bad input or invalid rule/regex, 403 read-only, 404 unknown
+  cpinfo/section/profile/category, 408 a regex search ran out of time, 409 the cpinfo is still being indexed
+  (retry) or a `base_version` is stale, 422 a request body does not fit its schema (`detail` lists the fields).
+- `eid` is a cpinfo id from `GET /api/entries`; `sid` is a section id from its `tree`.
+- `profile` picks whose rules apply (categories, general info, tables, viewers); default `default`,
+  the built-in rules. The page uses `global` unless a person picked another profile.
+- Profile writes return the new `version`. Pass the version you read as `base_version` to get a 409 instead
+  of silently overwriting someone else's save.
+"""
+TAGS = ["Library", "Sections", "Search", "Rules", "CPView", "Objects & policy", "Profiles", "Shares", "Server"]
+
+
+def _tag(path: str) -> str:
+    """Group an endpoint in the API docs by what it works on."""
+    for tag, needle in (("Profiles", "/api/profiles"), ("Shares", "/api/shares"), ("Search", "/search"),
+                        ("CPView", "/cpview"), ("Objects & policy", "/policy"), ("Objects & policy", "/topology"), ("Rules", "/categories"),
+                        ("Rules", "/general-info"), ("Sections", "/sections/"), ("Sections", "/tree")):
+        if needle in path:
+            return tag
+    return "Library" if path.startswith("/api/entries") else "Server"
+
+
+def _app_version() -> str:
+    try:
+        from importlib.metadata import version
+        return version("cpinfo-viewer")
+    except Exception:   # running from a checkout that was never installed: read pyproject.toml
+        m = re.search(r'^version = "([^"]+)"', _read(Path(__file__).resolve().parents[1] / "pyproject.toml"), re.M)
+        return m.group(1) if m else "dev"
+
+
+def _read(p: Path) -> str:
+    try:
+        return p.read_text(encoding="utf-8")
+    except OSError:
+        return ""
+
+
+# ---------- request bodies (rule bodies reuse the rule dataclasses: Category, Ruleset) ----------
+class EntryPatch(BaseModel):
+    nickname: str | None = None
+    case_number: str | None = None
+    note: str | None = None
+    keep: bool | None = Field(None, description="Pin: the retention clean-up never deletes a kept cpinfo")
+
+
+class SqlQuery(BaseModel):
+    sql: str = Field(description="One read-only SQL statement")
+    limit: int = Field(1000, description="Rows returned, at most 1000")
+
+
+class NewProfile(BaseModel):
+    name: str = Field(description="1-40 letters, digits, dots, dashes or underscores")
+    copy_from: str = Field(DEFAULT, description="Profile to copy: global, any personal profile, or default (empty: "
+                           "built-in rules only). The copy takes all its overrides: categories, general info, "
+                           "tables, viewers, facts and CPView sections")
+
+
+class ProfileRename(BaseModel):
+    name: str
+
+
+class XmlFiles(BaseModel):
+    files: dict[str, str] = Field(description="DiagnosticsView .user.xml files: file name to XML text")
+
+
+class InfoVisibility(BaseModel):
+    tab: str = Field(description="General info tab, for example Device")
+    label: str = Field(description="Line label, for example Management Version")
+    hidden: bool
+
+
+class NewShare(BaseModel):
+    entry: str = Field(description="cpinfo id")
+    state: dict = Field(default_factory=dict, description="Page state the link reopens (opaque to the server)")
 
 
 def _attachment(name: str) -> dict:
     return {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"}
 
 
+def _attach(mw, app):
+    mw.app = app
+    return mw
+
+
 def create_app(settings: Settings) -> FastAPI:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
     state: dict = {}
+    inflight = watchdog.InflightMiddleware(None) if settings.watchdog_child else None
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -57,7 +152,16 @@ def create_app(settings: Settings) -> FastAPI:
         janitor = Janitor(state["lib"], settings.retention_check_s) if settings.retention_days > 0 else None
         if janitor:
             janitor.start()
+        beat = None
+        if settings.watchdog_child and settings.watchdog_s > 0:
+            import asyncio
+            beat = watchdog.Heartbeat(settings.data_dir, settings.watchdog_s, inflight)
+            beat.start()
+            beat_task = asyncio.create_task(beat.run())
         yield
+        if beat:
+            beat_task.cancel()
+            beat.stop()
         if janitor:
             janitor.stop()
         if watcher:
@@ -65,8 +169,12 @@ def create_app(settings: Settings) -> FastAPI:
         state["lib"].close()
         profiles.close()
 
-    app = FastAPI(title="cpinfo-viewer", lifespan=lifespan, docs_url="/api/docs", openapi_url="/api/openapi.json")
+    app = FastAPI(title="cpinfo-viewer", version=_app_version(), description=API_DESCRIPTION, lifespan=lifespan,
+                  docs_url="/api/docs", openapi_url="/api/openapi.json",
+                  openapi_tags=[{"name": t} for t in TAGS])
     app.state.settings = settings
+    if inflight is not None:
+        app.add_middleware(lambda app: _attach(inflight, app))
 
     def lib() -> Library:
         return state["lib"]
@@ -84,6 +192,14 @@ def create_app(settings: Settings) -> FastAPI:
         return handler
 
     app.add_exception_handler(NotReady, _err(409))
+    app.add_exception_handler(Conflict, _err(409))
+
+    async def invalid_body(_req, exc: RequestValidationError):
+        detail = jsonable_encoder(exc.errors())
+        msg = "; ".join(f"{'.'.join(str(x) for x in e.get('loc', ()))}: {e.get('msg')}" for e in detail)
+        return JSONResponse({"error": msg or "Invalid request", "detail": detail}, status_code=422)
+
+    app.add_exception_handler(RequestValidationError, invalid_body)
     for exc, status in ((FormatError, 400), (RuleError, 400), (ValueError, 400), (sqlite3.Error, 400),
                         (KeyError, 404), (PermissionError, 403), (TimeoutError, 408)):
         app.add_exception_handler(exc, _err(status))
@@ -91,20 +207,29 @@ def create_app(settings: Settings) -> FastAPI:
     # ---------- health ----------
     @app.get("/api/health")
     def health():
+        """Liveness. builtin: where the default rules come from (checkpoint = DiagnosticsView XMLs, starter,
+        unreadable); storage: problems writing the data folder (empty when all is well); incidents: times in the
+        last 7 days the watchdog restarted a hung or crashed server (kind, time, back_at, requests running)."""
         # storage: problems writing the data folder (shown as a banner in the Library); empty when all is well
-        return {"ok": True, "builtin": profiles().builtin_source(), "storage": storage.check(settings.data_dir)}
+        # incidents: times the watchdog restarted a hung or crashed server (shown once as a pop-up in each browser)
+        return {"ok": True, "builtin": profiles().builtin_source(), "storage": storage.check(settings.data_dir),
+                "incidents": watchdog.incidents(settings.data_dir)}
 
     @app.get("/api/usage")
     def usage():
+        """Disk used by the library and the number of cpinfos."""
         return {"total_disk_bytes": lib().total_disk_bytes(), "entries": len(lib().list())}
 
     # ---------- library ----------
     @app.get("/api/entries")
     def list_entries(q: str = ""):
+        """Every cpinfo in the library, newest first. q filters on nickname, case number, file name, host, version
+        and note. status: indexing / ready / failed (browsable when ready); search_status: building /
+        ready (search works when ready)."""
         return [asdict(e) for e in lib().list(q)]
 
-    @app.post("/api/entries", status_code=201)
-    async def upload(request: Request, filename: str, nickname: str = "", case_number: str = "", note: str = ""):
+    async def receive(request: Request) -> Path:
+        """Stream a raw request body to a temp file under the data dir (size-limited); the caller removes it."""
         tmp_dir = settings.data_dir / "tmp"
         tmp = tmp_dir / uuid.uuid4().hex
         size = 0
@@ -122,51 +247,119 @@ def create_app(settings: Settings) -> FastAPI:
                     f.write(chunk)
             if size == 0:
                 raise FormatError("The upload is empty.")
-            e = lib().adopt(filename, tmp, nickname=nickname, case_number=case_number, note=note)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return tmp
+
+    @app.post("/api/entries", status_code=201, openapi_extra={"requestBody": {"required": True, "content": {
+        "application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+        "description": "The file's bytes as the raw body (not multipart)"}})
+    async def upload(request: Request, filename: str, nickname: str = "", case_number: str = "", note: str = ""):
+        """Add a cpinfo: send the file's bytes as the raw body (Content-Type application/octet-stream) with filename
+        in the query. Accepts .info, .cpinfo, .info.gz, .info.tar.gz and CPView databases. Answers at once
+        with status indexing; poll GET /api/entries/{eid} until status is ready (browsing) and
+        search_status is ready (search)."""
+        tmp = await receive(request)
+        try:
+            e = await run_in_threadpool(lib().adopt, filename, tmp, nickname=nickname, case_number=case_number, note=note)
         finally:
             tmp.unlink(missing_ok=True)
         return asdict(e)
 
+    @app.post("/api/entries/{eid}/attachments", status_code=201, openapi_extra={"requestBody": {"required": True,
+              "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
+              "description": "The archive's bytes as the raw body (not multipart)"}})
+    async def attach(eid: str, request: Request, filename: str):
+        """Attach a SmartEventCollectLogs archive (AllSmartEvent.out.tgz) to a cpinfo: raw body, filename in the
+        query. Its text files are added to the cpinfo's sections under /SmartEventCollectLogs/<original path>
+        (/SmartEventCollectLogs/<n>/ from the second attachment on) and become searchable; the cpinfo re-indexes
+        (status indexing until done) and lists it in attachments. 400 when the archive is not one, 409 while
+        the cpinfo is still indexing."""
+        lib().get(eid)
+        tmp = await receive(request)
+        try:
+            e = await run_in_threadpool(lib().attach, eid, filename, tmp)
+        finally:
+            tmp.unlink(missing_ok=True)
+        return asdict(e)
+
+    @app.delete("/api/entries/{eid}/attachments/{n}")
+    def detach(eid: str, n: int):
+        """Remove attachment n (its n field in attachments) and re-index the cpinfo without it."""
+        return asdict(lib().detach(eid, n))
+
+    @app.post("/api/entries/{eid}/vs/{vsid}/detach")
+    def detach_vs(eid: str, vsid: int):
+        """Take VS vsid out of this VSX box entry: it becomes its own library entry (returned) and stays apart."""
+        return asdict(lib().detach_vs(eid, vsid))
+
     @app.get("/api/entries/{eid}")
     def get_entry(eid: str):
+        """One cpinfo's record: names, status and progress, facts (host, version, type...), extras, CPView databases,
+        expiry."""
         return asdict(lib().get(eid))
 
     @app.patch("/api/entries/{eid}")
-    async def patch_entry(eid: str, request: Request):
-        body = await request.json()
-        e = lib().update(eid, **{k: body[k] for k in ("nickname", "case_number", "note", "keep") if k in body})
+    def patch_entry(eid: str, body: EntryPatch):
+        """Change nickname, case number, note or keep (pin). Only the fields sent change."""
+        e = lib().update(eid, **body.model_dump(exclude_unset=True))
         return asdict(e)
 
     @app.get("/api/settings")
     def server_settings():
+        """Server settings a client may need (retention days)."""
         return {"retention_days": settings.retention_days}
 
     @app.delete("/api/entries/{eid}", status_code=204)
     def delete_entry(eid: str):
+        """Delete a cpinfo and everything built from it."""
         lib().delete(eid)
         return Response(status_code=204)
 
     @app.post("/api/entries/{eid}/reindex", status_code=202)
     def reindex(eid: str):
+        """Rebuild a cpinfo's index from the stored original (after an upgrade changed the parser)."""
         lib().reindex(eid)
         return asdict(lib().get(eid))
 
+    @app.post("/api/entries/{eid}/full-index", status_code=202)
+    def build_full_index(eid: str):
+        """Build the optional full index for a cpinfo, in the background (full_status goes "building", then
+        "ready"). It makes "contains" and regex searches read only the parts of the cpinfo that can match,
+        closer to how DiagnosticsView searches, at the cost of more disk (a sixth to a quarter of the
+        uncompressed cpinfo). 409 while the
+        cpinfo is not ready."""
+        return asdict(lib().build_full_index(eid))
+
+    @app.delete("/api/entries/{eid}/full-index")
+    def remove_full_index(eid: str):
+        """Remove a cpinfo's full index and free its disk; searches use the normal index again. 409 while
+        it is still being built."""
+        return asdict(lib().remove_full_index(eid))
+
     @app.get("/api/entries/{eid}/original")
     def original(eid: str):
+        """Download the original uploaded file."""
         e = lib().get(eid)
         return FileResponse(lib().original_path(eid), filename=e.filename)
 
     @app.get("/api/entries/{eid}/extras/{name:path}")
     def extra(eid: str, name: str):
+        """Download a file that came with the upload (for example a CPView database inside a .tar.gz)."""
         return FileResponse(lib().extra_path(eid, name), filename=Path(name).name)
 
     # ---------- browsing ----------
     @app.get("/api/entries/{eid}/tree")
     def tree(eid: str):
+        """The section tree: sections and subsections in order, then embedded files under a Files folder by path.
+        Nodes with an id are sections (id is the sid for other calls); folders have id null."""
         return lib().index(eid).tree()
 
     @app.get("/api/entries/{eid}/sections/{sid}/lines")
     def lines(eid: str, sid: int, start: int = 1, count: int = 2000):
+        """Lines of a section, 1-based: start and count (at most 5000 per request); total is the section's line
+        count."""
         if count > MAX_LINES:
             raise ValueError(f"count is limited to {MAX_LINES} lines per request")
         idx = lib().index(eid)
@@ -175,6 +368,8 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/entries/{eid}/sections/{sid}")
     def section_info(eid: str, sid: int, profile: str = DEFAULT):
+        """A section's record (name, kind, line count, uue = embedded binary) with the viewer the profile picks, the
+        viewers available and the table rule that applies."""
         idx = lib().index(eid)
         s = idx.section(sid)
         rs = ruleset(profile)
@@ -184,18 +379,22 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/entries/{eid}/sections/{sid}/viewer")
     def viewer(eid: str, sid: int, profile: str = DEFAULT):
+        """The viewer the profile picks for a section: Text Viewer, Table Viewer or Sqlite Viewer."""
         s = lib().index(eid).section(sid)
         rs = ruleset(profile)
         return {"viewer": viewers.default_for(s, rs.viewers, rs.tables)}
 
     @app.get("/api/entries/{eid}/sections/{sid}/export")
     def export(eid: str, sid: int):
+        """Download a section's text."""
         idx = lib().index(eid)
         name = idx.section(sid).name.strip("/").replace("/", "_") or f"section-{sid}"
         return PlainTextResponse(idx.text(sid), headers=_attachment(name + ".txt"))
 
-    @app.post("/api/entries/{eid}/sections/{sid}/export")
+    @app.post("/api/entries/{eid}/sections/{sid}/export", openapi_extra={"requestBody": {"required": True, "content": {
+        "text/plain": {"schema": {"type": "string"}}}, "description": "The edited text, returned as a download"}})
     async def export_edited(eid: str, sid: int, request: Request):
+        """Send text back as a download named after the section (the page's Save edited copy)."""
         idx = lib().index(eid)
         name = idx.section(sid).name.strip("/").replace("/", "_") or f"section-{sid}"
         body = (await request.body()).decode("utf-8", "replace")
@@ -203,18 +402,34 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/entries/{eid}/sections/{sid}/download")
     def download_embedded(eid: str, sid: int):
+        """Download an embedded (uuencoded) file, decoded, for example a SQLite database."""
         p = sqlite_view.extract_embedded(lib(), eid, sid)
         return FileResponse(p, filename=sqlite_view.embedded_name(lib(), eid, sid))
 
-    @app.get("/api/entries/{eid}/search")
-    def search(eid: str, q: str, mode: str = "word", category: str | None = None, profile: str = DEFAULT,
-               section: int | None = None, sections: str | None = None, limit: int = 500):
-        if mode not in ("word", "contains"):
-            raise ValueError("mode must be 'word' or 'contains'")
+    def section_list(spec: str) -> list[int]:
+        """"4,7,10-250": ids and inclusive ranges (a long scope stays short enough for the request line)."""
+        ids: list[int] = []
+        for part in (x.strip() for x in spec.split(",")):
+            if not part:
+                continue
+            lo, sep, hi = part.partition("-")
+            if not sep:
+                ids.append(int(part))
+                continue
+            if int(hi) < int(lo):
+                raise ValueError(f"Section range {part!r} runs backwards")
+            ids.extend(range(int(lo), int(hi) + 1))
+        return ids
+
+    def search_entry(eid: str, q: str, mode: str, category: str | None, profile: str, section: int | None,
+                     sections: str | None, limit: int, deadline: float | None) -> dict:
+        """One cpinfo's search, shared by the per-cpinfo and the all-cpinfos endpoints."""
+        if mode not in SEARCH_MODES:
+            raise ValueError("mode must be 'word', 'contains' or 'regex'")
         idx = lib().index(eid)
         scope = None
         if sections is not None:
-            scope = [int(x) for x in sections.split(",") if x.strip()]
+            scope = section_list(sections)
         elif section is not None:
             scope = [section]
         elif category:
@@ -222,28 +437,76 @@ def create_app(settings: Settings) -> FastAPI:
             if category not in cats:
                 raise KeyError(f"No category named {category!r} in profile {profile!r}")
             scope = categories_mod.resolve(cats[category], idx)
+        limit = max(1, min(limit, 5000))
         try:
-            hits = idx.search(q, mode=mode, section_ids=scope, limit=min(limit, 5000))
+            hits = idx.search(q, mode=mode, section_ids=scope, limit=limit, deadline=deadline)
         except SearchNotReady:
             e = lib().get(eid)
             raise NotReady(f"The search index is still being built ({round(e.search_progress * 100)}%). "
                            "Browsing works already; search will be ready shortly.") from None
-        return {"hits": [asdict(h) for h in hits], "truncated": len(hits) >= min(limit, 5000)}
+        secs = idx.sections()
+        return {"hits": [{**asdict(h), "section": secs[h.section_id].name} for h in hits],
+                "truncated": len(hits) >= limit}
+
+    def deadline_for(mode: str) -> float | None:
+        return time.monotonic() + REGEX_SEARCH_S if mode == "regex" else None
+
+    @app.get("/api/entries/{eid}/search")
+    def search(eid: str, q: str, mode: str = "word", category: str | None = None, profile: str = DEFAULT,
+               section: int | None = None, sections: str | None = None, limit: int = 500):
+        """Search one cpinfo's text. mode: word (whole words), contains (any text, case-insensitive) or regex
+        (Python regular expression per line, case-sensitive unless it starts with (?i)). Scope with section,
+        sections (comma-separated ids and a-b ranges, e.g. 4,10-250) or category (a category name in the profile). Snippets wrap each match in
+        \\x02 ... \\x03."""
+        return search_entry(eid, q, mode, category, profile, section, sections, limit, deadline_for(mode))
+
+    @app.get("/api/search")
+    def search_all(q: str, mode: str = "word", entries: str | None = None, category: str | None = None,
+                   profile: str = DEFAULT, limit: int = 200):
+        """Search several cpinfos at once: entries is a comma-separated list of ids (default: every cpinfo in the
+        library). limit is per cpinfo. A cpinfo that cannot be searched (still indexing, a CPView database on its
+        own, no such category) gets an error instead of hits; the others still answer."""
+        if mode not in SEARCH_MODES:
+            raise ValueError("mode must be 'word', 'contains' or 'regex'")
+        if entries is not None:
+            ids = [x.strip() for x in entries.split(",") if x.strip()]
+            pick = [lib().get(i) for i in ids]   # 404 for an unknown id
+        else:
+            pick = [e for e in lib().list() if e.kind != "cpview"]
+        deadline = deadline_for(mode)
+        out = []
+        for e in pick:
+            head = {"entry": e.id, "nickname": e.nickname, "case_number": e.case_number, "filename": e.filename}
+            try:
+                if e.kind == "cpview":
+                    raise ValueError("a CPView database on its own has no text to search")
+                out.append({**head, **search_entry(e.id, q, mode, category, profile, None, None, limit, deadline)})
+            except TimeoutError:
+                raise
+            except (NotReady, KeyError, ValueError) as err:
+                out.append({**head, "hits": [], "truncated": False, "error": str(err).strip("'\"")})
+        return {"results": out}
 
     @app.get("/api/entries/{eid}/general-info")
-    def general(eid: str, profile: str = DEFAULT):
+    def general(eid: str, profile: str = DEFAULT, include_hidden: bool = False):
+        """General info for the cpinfo: the profile's rules evaluated (host, version, machine type and more), grouped
+        by tab, as [label, value] rows. Lines the profile hides are left out; with include_hidden=true every line
+        is listed as [label, value, hidden]."""
+        if include_hidden:
+            return general_info.evaluate_all(ruleset(profile).info, lib().index(eid))
         return general_info.evaluate(ruleset(profile).info, lib().index(eid))
 
     @app.get("/api/entries/{eid}/categories")
     def cats(eid: str, profile: str = DEFAULT):
+        """Every category in the profile with the section ids it holds in this cpinfo."""
         idx = lib().index(eid)
         return {c.name: categories_mod.resolve(c, idx) for c in ruleset(profile).categories}
 
     @app.post("/api/entries/{eid}/categories/preview")
-    async def preview(eid: str, request: Request):
-        body = await request.json()
-        cat = from_dict({"categories": [body]}).categories[0]
-        from .rules.model import Ruleset, validate
+    def preview(eid: str, cat: Category):
+        """Try a category on a cpinfo without saving it: which sections it picks (ids, why: how each was picked)
+        and which its exclude list leaves out. A member with regex: true is a Python regular expression on
+        section names. An invalid rule or regex is a 400 naming the problem."""
         validate(Ruleset(categories=[cat]))
         idx = lib().index(eid)
         why = categories_mod.explain(cat, idx)
@@ -255,6 +518,8 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/entries/{eid}/sections/{sid}/table")
     def table(eid: str, sid: int, profile: str = DEFAULT, preview_rule: str | None = None):
+        """A section rendered as table blocks by its table rule (or a detected layout). preview_rule: a table rule as
+        JSON to try instead."""
         idx = lib().index(eid)
         s = idx.section(sid)
         rule = tables.rule_for(s.name, ruleset(profile).tables, categories_mod.name_index(idx))
@@ -266,63 +531,138 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/entries/{eid}/sections/{sid}/sqlite/structure")
     def sq_structure(eid: str, sid: int):
+        """Tables, views, indices and triggers of an embedded SQLite database section."""
         return sqlite_view.structure(sqlite_view.extract_embedded(lib(), eid, sid))
 
     @app.post("/api/entries/{eid}/sections/{sid}/sqlite/query")
-    async def sq_query(eid: str, sid: int, request: Request):
-        body = await request.json()
+    def sq_query(eid: str, sid: int, body: SqlQuery):
+        """Run a read-only SQL query on an embedded SQLite database section."""
         p = sqlite_view.extract_embedded(lib(), eid, sid)
-        return sqlite_view.query(p, str(body.get("sql", "")), limit=min(int(body.get("limit", 1000)), 1000))
+        return sqlite_view.query(p, body.sql, limit=max(1, min(body.limit, 1000)))
 
     # ---------- profiles ----------
     @app.get("/api/profiles")
     def list_profiles():
+        """Profiles: global (shared, default for the page), default (built-in, read-only) and personal ones, with
+        version counts."""
         return profiles().list()
 
     @app.post("/api/profiles", status_code=201)
-    async def create_profile(request: Request):
-        body = await request.json()
-        profiles().create(str(body.get("name", "")), copy_from=str(body.get("copy_from", DEFAULT)))
-        return {"name": body["name"]}
+    def create_profile(body: NewProfile):
+        """Make a personal profile, optionally as a copy of another one (copy_from: global or any personal profile;
+        default starts empty). Later changes to either profile do not affect the other."""
+        profiles().create(body.name, copy_from=body.copy_from)
+        return {"name": body.name}
 
     @app.get("/api/profiles/{name}")
     def get_profile(name: str):
+        """A profile: overrides (what it stores), effective (built-in rules plus overrides: what applies), version
+        (pass as base_version when saving), readonly."""
         return {"name": name, "readonly": profiles().readonly(name), "shared": name == "global",
+                "version": profiles().version(name) if name != DEFAULT else 0,
                 "global_dir": str(profiles().settings.global_dir) if name == "global" else None,
                 "overrides": to_dict(profiles().overrides(name)),
                 "effective": to_dict(profiles().get(name))}
 
     @app.put("/api/profiles/{name}")
-    async def save_profile(name: str, request: Request):
-        v = profiles().save(name, from_dict(await request.json()))
+    def save_profile(name: str, overrides: Ruleset, base_version: int | None = None):
+        """Replace all of a profile's overrides (the `overrides` of GET /api/profiles/{name}). Every save is a
+        new version in the history. To change one category use the categories endpoints instead."""
+        v = profiles().save(name, overrides, base_version)
         return {"name": name, "version": v}
 
     @app.patch("/api/profiles/{name}")
-    async def rename_profile(name: str, request: Request):
-        new = str((await request.json()).get("name", ""))
-        profiles().rename(name, new)
-        return {"name": new}
+    def rename_profile(name: str, body: ProfileRename):
+        """Rename a personal profile (its history moves with it)."""
+        profiles().rename(name, body.name)
+        return {"name": body.name}
+
+    @app.get("/api/profiles/{name}/categories/{category}")
+    def get_category(name: str, category: str):
+        """One category in a profile: `effective` is what applies (built-in plus override), `override` is what
+        the profile itself stores (null: the built-in category as is)."""
+        eff = next((c for c in profiles().get(name).categories if c.name == category), None)
+        ov = next((c for c in profiles().overrides(name).categories if c.name == category), None)
+        if eff is None and ov is None:
+            raise KeyError(f"No category named {category!r} in profile {name!r}")
+        return {"profile": name, "version": profiles().version(name) if name != DEFAULT else 0,
+                "effective": asdict(eff) if eff else None, "override": asdict(ov) if ov else None}
+
+    @app.put("/api/profiles/{name}/categories/{category}")
+    def put_category(name: str, category: str, cat: Category, base_version: int | None = None):
+        """Create or change one category override. The path names the category being saved; a different
+        `name` in the body renames it. replace: true replaces a built-in category of that name (false adds to
+        it), hidden: true hides it. Returns the profile's new version."""
+        v = profiles().put_category(name, cat, replaces=category, base_version=base_version)
+        return {"profile": name, "category": cat.name, "version": v}
+
+    @app.delete("/api/profiles/{name}/categories/{category}")
+    def delete_category(name: str, category: str, base_version: int | None = None):
+        """Remove a category override (a built-in category of the same name shows as built in again; to hide a
+        built-in one, PUT it with hidden: true). Returns the profile's new version."""
+        return {"profile": name, "version": profiles().delete_category(name, category, base_version)}
 
     @app.delete("/api/profiles/{name}", status_code=204)
     def delete_profile(name: str):
+        """Delete a personal profile and its history (default and global cannot be deleted)."""
         profiles().delete(name)
         return Response(status_code=204)
 
+    @app.get("/api/profiles/{name}/cpview/{section}")
+    def get_cpview_section(name: str, section: str):
+        """One user-defined CPView section of a profile: a named set of charts (series)."""
+        sec = next((c for c in profiles().overrides(name).cpview if c.name == section), None)
+        if sec is None:
+            raise KeyError(f"No user-defined CPView section named {section!r} in profile {name!r}")
+        return {"profile": name, "version": profiles().version(name) if name != DEFAULT else 0, "section": asdict(sec)}
+
+    @app.put("/api/profiles/{name}/cpview/{section}")
+    def put_cpview_section(name: str, section: str, body: CpvCategory, base_version: int | None = None):
+        """Create or change a user-defined CPView section: a name and its charts. Each series is a table and a
+        y column (x is Timestamp), optionally split per identifier column (per core, per interface). The path
+        names the section being saved; a different name in the body renames it. Predefined section names are
+        refused. A series whose table or columns a CPView database lacks is skipped for that database."""
+        v = profiles().put_cpview_section(name, body, replaces=section, base_version=base_version)
+        return {"profile": name, "section": body.name, "version": v}
+
+    @app.delete("/api/profiles/{name}/cpview/{section}")
+    def delete_cpview_section(name: str, section: str, base_version: int | None = None):
+        """Remove a user-defined CPView section. Returns the profile's new version."""
+        return {"profile": name, "version": profiles().delete_cpview_section(name, section, base_version)}
+
+    @app.post("/api/profiles/{name}/cpview-starter")
+    def restore_cpview_starter(name: str, base_version: int | None = None):
+        """Add back the starter CPView sections that ship with cpinfo-viewer and are missing from the profile (by
+        name; sections it still has are left as they are). restored: the names added (empty when none were
+        missing)."""
+        restored, v = profiles().restore_starter_cpview(name, base_version)
+        return {"profile": name, "restored": restored, "version": v}
+
+    @app.put("/api/profiles/{name}/general-info/hidden")
+    def set_info_hidden(name: str, body: InfoVisibility, base_version: int | None = None):
+        """Hide or show one General info line in a profile. Showing a line again removes an override that only
+        hid a built-in line. Returns the profile's new version."""
+        v = profiles().set_info_hidden(name, body.tab, body.label, body.hidden, base_version)
+        return {"profile": name, "tab": body.tab, "label": body.label, "hidden": body.hidden, "version": v}
+
     @app.get("/api/profiles/{name}/history")
     def history(name: str):
+        """Saved versions of a profile, newest first."""
         return profiles().history(name)
 
     @app.post("/api/profiles/{name}/restore/{version}")
     def restore(name: str, version: int):
+        """Make an old version the current one (saved as a new version)."""
         return {"name": name, "version": profiles().restore(name, version)}
 
     @app.post("/api/profiles/{name}/import")
-    async def import_profile(name: str, request: Request):
-        files = (await request.json()).get("files", {})
-        return {"name": name, "version": profiles().import_xml(name, files)}
+    def import_profile(name: str, body: XmlFiles):
+        """Replace a profile's overrides with DiagnosticsView .user.xml files."""
+        return {"name": name, "version": profiles().import_xml(name, body.files)}
 
     @app.get("/api/profiles/{name}/export")
     def export_profile(name: str):
+        """Download a profile's overrides as DiagnosticsView .user.xml files in a zip."""
         return Response(profiles().export_xml(name), media_type="application/zip",
                         headers=_attachment(f"{name}.user-xml.zip"))
 
@@ -338,15 +678,23 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/entries/{eid}/cpview")
     def cpv_overview(eid: str, source: str | None = None, profile: str = DEFAULT):
+        """CPView history of a cpinfo: its databases (sources), the time range, sample count and the profile's chart
+        sections resolved for this database (only series whose table has data). user: true marks a user-defined
+        section (from the profile), false a predefined one. starter_missing: starter sections (shipped with
+        cpinfo-viewer) the profile lacks, which POST /api/profiles/{name}/cpview-starter adds back. sources is
+        empty when there is none."""
         src, db = cpv_db(eid, source)
         if db is None:
             return {"sources": []}
         sch = cpview.schema(db)
+        builtin = {c.name for c in profiles().builtin().cpview}
         return {"sources": lib().get(eid).cpview, "source": src, "range": sch["range"], "samples": sch["samples"],
-                "presets": cpview.presets(db, ruleset(profile).cpview)}
+                "presets": [{**p, "user": p["name"] not in builtin} for p in cpview.presets(db, ruleset(profile).cpview)],
+                "starter_missing": profiles().missing_starter_cpview(profile)}
 
     @app.get("/api/entries/{eid}/cpview/schema")
     def cpv_schema(eid: str, source: str | None = None):
+        """Tables and columns of a CPView history database, with the time range."""
         _src, db = cpv_db(eid, source)
         if db is None:
             raise KeyError("This entry has no CPView history database")
@@ -355,6 +703,8 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/entries/{eid}/cpview/series")
     def cpv_series(eid: str, table: str, y: str, x: str = "Timestamp", identifier: str | None = None,
                    start: int | None = None, end: int | None = None, points: int = 2000, source: str | None = None):
+        """Points for one chart: column y of table over x (Timestamp), split per identifier column when given (per
+        core, per interface), between start and end (Unix seconds), thinned to about points."""
         _src, db = cpv_db(eid, source)
         if db is None:
             raise KeyError("This entry has no CPView history database")
@@ -363,6 +713,22 @@ def create_app(settings: Settings) -> FastAPI:
 
     # ---------- objects & policy (from objects_5_0.C / rulebases_5_0.fws) ----------
     policy_cache: dict[str, policy.Model] = {}
+    parse_cache: dict[str, policy.Node] = {}      # one parse of a C file per cpinfo, shared by /policy and /topology
+    PARSE_CACHE_MAX = 8
+
+    def parsed_c(eid: str, sid: int) -> policy.Node:
+        e = lib().get(eid)
+        key = f"{eid}:{e.uploaded_at}:{e.search_status}:{sid}"
+        if key in parse_cache:
+            parse_cache[key] = parse_cache.pop(key)          # most recently used last
+            return parse_cache[key]
+        node = policy.parse_c(lib().index(eid).text(sid))
+        for k in [k for k in parse_cache if k.startswith(eid + ":") and not k.startswith(key.rsplit(":", 1)[0] + ":")]:
+            del parse_cache[k]                               # an older build of this cpinfo
+        parse_cache[key] = node
+        while len(parse_cache) > PARSE_CACHE_MAX:
+            del parse_cache[next(iter(parse_cache))]
+        return node
     OBJ_RX = re.compile(r"/conf/objects(_5_0)?\.C$")
     RB_RX = re.compile(r"/conf/rulebases_5_0\.fws$")
 
@@ -378,7 +744,7 @@ def create_app(settings: Settings) -> FastAPI:
         if objs is None:
             return None
         rb = next((s for s in idx.sections() if s.kind == "file" and RB_RX.search(s.name)), None)
-        model = policy.Model(policy.parse_c(idx.text(objs.id)), policy.parse_c(idx.text(rb.id)) if rb else None)
+        model = policy.Model(parsed_c(eid, objs.id), parsed_c(eid, rb.id) if rb else None)
         model.files = [objs.name] + ([rb.name] if rb else [])
         for k in [k for k in policy_cache if k.startswith(eid + ":")]:
             del policy_cache[k]
@@ -393,6 +759,8 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/entries/{eid}/policy")
     def policy_overview(eid: str):
+        """Objects and legacy policy from objects_5_0.C / rulebases_5_0.fws: object tables with counts, rulebases and
+        the number of duplicate IP addresses. available false when the cpinfo has none."""
         m = policy_model(eid)
         if m is None:
             return {"available": False}
@@ -402,31 +770,102 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/entries/{eid}/policy/objects")
     def policy_objects(eid: str, table: str, q: str = ""):
+        """Objects of one table (network_objects, services...), filtered by q."""
         return need_policy(eid).objects(table, q)
 
     @app.get("/api/entries/{eid}/policy/object")
     def policy_object(eid: str, table: str, name: str):
+        """One object: attributes, members, and what it uses and what uses it."""
         return need_policy(eid).object(table, name)
 
     @app.get("/api/entries/{eid}/policy/duplicates")
     def policy_duplicates(eid: str):
+        """Objects that share an IP address."""
         return need_policy(eid).duplicates()
 
     @app.get("/api/entries/{eid}/policy/rulebase")
     def policy_rulebase(eid: str, name: str):
+        """The rules of one legacy rulebase."""
         return need_policy(eid).rulebase(name)
+
+    # ---------- topology map (from objects files, registry, masters, cphaprob) ----------
+    topology_cache: dict[str, dict | None] = {}
+
+    def topology_for(eid: str, domain: str | None) -> dict | None:
+        """One map, cached per cpinfo, index state and domain."""
+        e = lib().get(eid)
+        key = f"{eid}:{e.uploaded_at}:{e.search_status}:{e.status}:{domain or ''}"
+        if key not in topology_cache:
+            idx = lib().index(eid)
+            by_name = {}
+            for s in idx.sections():
+                if s.kind == "file" or s.name:
+                    by_name.setdefault(s.name, s.id)
+            names = topology.sources.scope(list(by_name), domain)
+            src = topology.sources.Sources(names, lambda n: idx.text(by_name[n]),
+                                           parse=lambda n: parsed_c(eid, by_name[n]))
+            stale = [k for k in topology_cache if k.startswith(eid + ":") and not k.startswith(key.rsplit(":", 1)[0] + ":")]
+            for k in stale:
+                del topology_cache[k]
+            slots = {}
+            if domain:                   # another domain's slots say where this domain's virtual devices live
+                for n in by_name:
+                    if re.search(topology.sources.KINDS[0][1], n) and f"/customers/{domain}/" not in n \
+                            and not n.startswith(topology.sources.SME_ROOT):
+                        slots.update(topology.model.slots_of(parsed_c(eid, by_name[n])))
+            topology_cache[key] = topology.build(src, e.facts.get("Hostname") or None, domain=domain, slots=slots)
+        return topology_cache[key]
+
+    @app.get("/api/entries/{eid}/topology")
+    def topology_map(eid: str, domain: str | None = None):
+        """The Check Point machines this cpinfo knows and how they connect: kind (management, gateway, log_server,
+        mds, domain), nodes with roles, tier, SIC names and findings, edges (policy, logs, alerts, backup_logs,
+        managed_by, hosted_on, opsec_host), and the files used. available false when the cpinfo has nothing to
+        draw. An MDS cpinfo that holds domain files (the MDS collection script, or cpinfo -c) also lists domains
+        [{name, collected}]; domain=<server> draws that domain's map, and on the MDS map each domain node has
+        collected and, when collected, summary {gateways, clusters, findings}. 404 for a domain with no files."""
+        idx = lib().index(eid)
+        collected = topology.sources.domains([s.name for s in idx.sections() if s.kind == "file"])
+        if domain is not None and domain not in collected:
+            raise KeyError(f"No files of domain {domain!r} in this cpinfo")
+        data = topology_for(eid, domain)
+        if not data:
+            return {"available": False}
+        if data.get("kind") == "vsx":                 # which devices have their own capture in this entry
+            parts = {a["vsid"] for a in lib().get(eid).attachments if a.get("kind") == "vs"}
+            return {**data, "nodes": [{**n, "collected": n["collected"] or n["vsid"] in parts} for n in data["nodes"]]}
+        if not collected:
+            return data
+        data = dict(data)
+        mds = data if domain is None else topology_for(eid, None)
+        listed = [n["id"] for n in (mds or {}).get("nodes", []) if n["roles"][0] in ("domain_server", "domain_log_server")]
+        data["domains"] = [{"name": d, "collected": d in collected} for d in dict.fromkeys(listed + collected)]
+        if domain is None:
+            nodes = []
+            for n in data["nodes"]:
+                if n["roles"][0] in ("domain_server", "domain_log_server"):
+                    n = {**n, "collected": n["id"] in collected}
+                    sub = topology_for(eid, n["id"]) if n["collected"] else None
+                    if sub:
+                        roles = [x["roles"][0] for x in sub["nodes"]]
+                        n["summary"] = {"gateways": roles.count("gateway"), "clusters": roles.count("cluster"),
+                                        "findings": sub["findings_count"]["error"] + sub["findings_count"]["warn"]}
+                nodes.append(n)
+            data["nodes"] = nodes
+        return data
 
     # ---------- share links ----------
     @app.post("/api/shares", status_code=201)
-    async def create_share(request: Request):
-        body = await request.json()
-        eid = str(body.get("entry", ""))
+    def create_share(body: NewShare):
+        """Make a short link (/s/<code>) that reopens a cpinfo in a given page state."""
+        eid = body.entry
         lib().get(eid)  # 404 if unknown
-        code = state["shares"].create(eid, body.get("state", {}))
+        code = state["shares"].create(eid, body.state)
         return {"code": code, "url": f"/s/{code}"}
 
     @app.get("/api/shares/{code}")
     def get_share(code: str):
+        """A share link's cpinfo and page state; entry_exists is false when the cpinfo was deleted."""
         sh = state["shares"].get(code)
         try:
             lib().get(sh["entry"])
@@ -435,9 +874,13 @@ def create_app(settings: Settings) -> FastAPI:
             sh["entry_exists"] = False
         return sh
 
-    @app.get("/s/{code}")
+    @app.get("/s/{code}", include_in_schema=False)
     def share_page(code: str):
         return FileResponse(WEB / "index.html", headers={"Cache-Control": "no-cache"})
+
+    for r in app.routes:
+        if isinstance(r, APIRoute):
+            r.tags = [_tag(r.path)]
 
     # ---------- frontend ----------
     class FrontendFiles(StaticFiles):

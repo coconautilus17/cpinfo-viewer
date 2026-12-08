@@ -1,3 +1,5 @@
+import { jsRegex } from './util.js';
+
 // Custom-category folder slots: ticked customs first (tick order), then unticked ones in profile
 // order, up to `slots`. Everything else goes to the "More categories" dropdown.
 export const CUSTOM_FOLDER_SLOTS = 5;
@@ -76,8 +78,12 @@ export function colPathAfterTick(path, ticked, name) {
 // Search results, part 1: files whose NAME matches. `names` is [[id, name-or-path], ...]. Same rules as the
 // content search: "word" = whole word (letters/digits bound it, so "cpm" matches cpm.conf and CPM_LOG but not
 // cpmstatus), "contains" = substring; case-insensitive; every term must match; "quoted phrase" is one term;
-// AND/OR/NOT are ignored; a trailing * is a prefix. `scope` (a Set of ids) limits it to ticked categories.
+// AND/OR/NOT are ignored; a trailing * is a prefix; "regex" = one pattern on the path. `scope` (a Set of ids) limits it to ticked categories.
 export function nameMatches(names, q, mode, scope = null) {
+  if (mode === 'regex') {                // one pattern on the name as it is, case-sensitive unless (?i)
+    const re = String(q || '').trim() ? jsRegex(String(q).trim()) : null;
+    return re ? names.filter(([id, name]) => (!scope || scope.has(id)) && re.test(String(name))).map(([id]) => id) : [];
+  }
   const terms = [];
   for (const m of String(q || '').matchAll(/"([^"]+)"|(\S+)/g)) {
     const t = (m[1] ?? m[2]).trim();

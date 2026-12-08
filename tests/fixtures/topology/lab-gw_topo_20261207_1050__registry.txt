@@ -1,0 +1,14 @@
+("CheckPoint Repository Set"
+	: (SOFTWARE
+		: (CheckPoint
+			: (SIC
+				:ICAdn ("O=sandbox-lab-gaia..9woj3u")
+				:MySICname ("CN=lab-gw,O=sandbox-lab-gaia..9woj3u")
+				:HasCertificate ("[4]1")
+				:CertPath ("/opt/CPshrd-R82/conf/sic_cert.p12")
+				:ICAip (192.168.138.15)
+				:OTP ()
+			)
+		)
+	)
+)

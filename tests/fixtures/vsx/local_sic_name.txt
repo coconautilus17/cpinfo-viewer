@@ -1,0 +1,2 @@
+sic_name=cn=lab-vsx1,o=domain_a_server..3zh5kr
+sic_name=cn=lab-vsx2,o=domain_a_server..3zh5kr

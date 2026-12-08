@@ -96,27 +96,78 @@ on their own.
 - **Find**: the search box matches nickname, case number, host, version and notes.
 - **Edit** changes the nickname, case number and note. **Keep** pins a cpinfo so the retention clean-up never
   deletes it.
+- **Full index** makes Contains and Regex searches of that cpinfo much faster, closer to how DiagnosticsView
+  searches, but takes much more disk (a sixth to a quarter of the uncompressed cpinfo). Build it only when you need it;
+  **Remove full index** frees the disk and goes back to the normal index. Results are the same either way.
 - **Retention**: cpinfos are deleted after a number of days (15 by default, `CPV_RETENTION_DAYS`, `0` keeps
   everything). The expiry is shown on each cpinfo.
 - **Inbox**: files copied into the server's `inbox/` folder (inside the data folder) are imported without
   uploading. Handy for large files already on the server.
+- **Watchdog**: if the server stops responding for 30 seconds (`CPV_WATCHDOG_SECONDS`, `0` turns it off), for
+  example a regex stuck on a pathological line, it is restarted automatically. Each open browser then shows a
+  one-time pop-up with the time and the request that was running, and `watchdog.log` in the data folder records
+  where each thread was stuck.
 - The look (Theme, Colours, Day/Night) is per browser and changes only the layout, never the data.
 
 ### Viewer
 
 - **Navigator**: every section of the cpinfo, embedded files by their full path. Tick categories to show only
   their sections.
-- **Search**: **Word** finds whole words, **Contains** finds any text. Tick the scope box to search only the
-  ticked categories. Results list file names that match first, then files that contain the text.
+- **Search**: **Word** finds whole words, **Contains** finds any text, **Regex** takes a regular expression
+  (Python syntax, per line, case-sensitive unless it starts with `(?i)`; press <kbd>Enter</kbd> to run it). A
+  regex search stops after 20 seconds: make the pattern more specific, tick fewer categories, or build the Full
+  index. Tick the scope box to search only the ticked categories. Results list file names that match first,
+  then files that contain the text. <kbd>Ctrl+F</kbd> inside a section uses the same mode. One search across
+  every cpinfo is available through the [API](#api).
 - **Tabs**: each section opens in a tab. <kbd>Alt+←</kbd> / <kbd>Alt+→</kbd> move between tabs, middle-click
   closes one.
 - **In a section**: <kbd>Ctrl+F</kbd> finds, <kbd>Enter</kbd> / <kbd>Shift+Enter</kbd> jump to the next or
   previous hit, click a line number to highlight the line, <kbd>Esc</kbd> clears.
-- **General info** sums up the machine (host, version, type) from rules in the profile.
+- **General info** sums up the machine (host, version, build, Jumbo take, type) from rules in the profile.
+  **Lines** lists every line with a tick box: untick one to hide it, tick it to show it again (saved in the
+  current profile). The shared profile hides Management Version, which repeats Version on a management.
 - **Tables**: sections with a table rule (or a detectable layout) can be shown as a sortable, filterable
   table. Embedded SQLite databases open read-only.
 - **Objects & policy**: object tables from `objects_5_0.C` with references both ways, legacy rulebases, and a
   duplicate IP address check.
+
+- **Topology**: a map of the Check Point machines this cpinfo knows, built from its own files. Management servers
+  on top (the secondary next to the primary), log servers and SmartEvent below, gateways and clusters at the bottom
+  (members inside the cluster box, with their cphaprob state on a gateway), other objects with SIC (OPSEC
+  applications such as Tufin) on the right; plain hosts are left out. Lines: solid = gets policy from, dashed =
+  sends logs to, dotted = sends alerts to, faint dashed = backup logs, thin = managed by; the legend hides a kind.
+  A red or amber dot marks a SIC problem: an error code, a state other than communicating, a SIC name from another
+  CA, or the three SIC names (certificate as seen in SIC sessions, registry `MySICname`, the object) not matching. Click a machine for its
+  SIC names side by side, each finding and the file it came from. Each cpinfo draws its own map: a management, a
+  gateway, a dedicated log server (every gateway and cluster that sends it logs, marked main or
+  backup log server, and the management that manages it, from its installed database), an MDS, secondary MDS or MLM (the domain servers or domain log servers it hosts, their domains, the primary MDS, global objects) or one domain. API:
+  [topology](docs/api.md#workflow-topology).
+  **Tiers** draws rows; **Orbit** puts the management (or MDS) in the centre, the secondary beside it, log servers
+  and SmartEvent as moons, everything else on an outer ring (layered rings with lanes between them on big maps) and cluster members as satellites, with one labelled
+  line per pair of machines; machines can be dragged (kept per browser), the map pans and zooms.
+  On both: **Show** checkboxes hide single gateways, clusters, VSX, log servers or SmartEvent; a find field (name or
+  IP) or a click on a machine fades everything but it and its connections (click again to unselect); the red or
+  amber findings count is a button that fades everything but the machines with problems, which are outlined and
+  listed in the side panel.
+  A VSX cpinfo draws the inside of the box from its VS0 capture (`local.vsall` and `vsx stat`): the box, its virtual
+  switches and routers, its virtual systems, and the WRP links between them; devices managed from another domain
+  are see-through, and each device lists its interfaces, WRPs and routes. On management and domain maps, VSX boxes
+  and their virtual devices are marked, each device with a line to its box.
+- **A whole MDS or VSX in one upload**: `cpinfo_collect.sh` (download it from How to, run `./cpinfo_collect.sh` in
+  expert mode) finds out what it runs on and says what it collects as it goes, so you can judge what you share.
+  - On an MDS: an MDS-level cpinfo plus, from every domain, its objects, policy names, CA, `fw1/log`, `CPshrd` logs
+    and registry, log indexer and SmartLog logs (about 1 MB a domain).
+  - On a VSX gateway: a cpinfo of VS0 (the box and its wiring) plus, from every virtual device (or only the VSIDs
+    given), a few commands in its own context (routes, addresses, ARP, sockets, policy, kernel, SecureXL, VPN and
+    cluster state) and its own logs and registry (well under 1 MB a VS; the lab box took 3 minutes).
+  - Anywhere else: a plain cpinfo.
+
+  Uploaded, the tar is one entry; the Viewer's **Show** list switches between everything, the MDS level or the box
+  (VS0), and each domain or VS (navigator, search and topology follow). A full VS cpinfo taken by hand
+  (`vsenv <id>`, then `cpinfo`) and uploaded on its own joins its box's VS0 entry (same host, box and device list,
+  within 7 days); **Detach** makes it its own entry again.
+- **SmartEvent logs**: attach a `SmartEventCollectLogs` archive (`AllSmartEvent.out.tgz`) to a cpinfo; its files
+  become searchable sections under `/SmartEventCollectLogs/`. On an MDS one run covers every domain.
 
 ### CPView history
 
@@ -124,6 +175,19 @@ Opens from the **CPView history** button in the viewer (or directly for an uploa
 
 - **Charts**: tick a preset on the left, or open a table in the Explorer, choose what to split by (per core,
   per interface...) and click a column.
+- **Sections**: Predefined (the built-in rules) come first, then User defined: your own sets of charts.
+- **Make your own section**: in a profile you can edit (global or your own), get the charts you want on the
+  right, press **Save charts as section**, then choose **New section** and a name, or **Add to** one of yours.
+  It is saved in the profile, so everyone using that profile has it, for every cpinfo; a chart whose table a
+  cpinfo lacks is left out for that cpinfo.
+- **Order**: drag a user-defined section by its name (⋮⋮). The order is kept by your browser only, so nobody
+  else's list changes.
+- **Remove and undo**: × removes one chart, Delete a whole section; **Undo** in the message that follows (10
+  seconds) puts it back as it was. Categories > History keeps every version too.
+- **Starter sections**: the shared profile ships sections for drops, acceleration paths, kernel memory, CPU
+  interrupts and spikes, disk I/O, process leaks, VPN health and the management server. When some are
+  missing, **Restore starter sections** adds them back in one click (sections you still have stay as they
+  are).
 - **Time window**: one window for every chart. Set it with the From / to picker, a quick **Span** (15 min to
   7 days, centred on the current window), the arrows, **−** / **+**, or **Whole range**. The bar under the
   picker shows where the window sits in the whole history: drag it to move in time, click beside it to jump.
@@ -142,11 +206,13 @@ Categories group sections (Performance, VPN, Licensing...). Profiles hold your c
 info, table views and section defaults (see [Profiles](#profiles) below for the layers).
 
 - **Make a category**: **+ New category**, then let it pick up sections automatically (whole words or any
-  text in the section name, optionally content hits) or add sections by hand from the search. The preview
-  shows what it catches in a real cpinfo; **Exclude** drops an automatic pick. Built-in categories are copied
+  text in the section name, optionally content hits) or add sections by hand from the search. Tick **Regex**
+  next to the search to type a regular expression on section names and add it as one rule (as typed, not
+  escaped; DiagnosticsView `(?<name>...)` groups work). The preview shows what it catches in a real cpinfo; **Exclude** drops an automatic pick. Built-in categories are copied
   to My categories before you change them.
-- **New profile** makes a personal profile (optionally a copy of the current one). The profile you pick is
-  remembered by your browser only.
+- **New profile** makes a personal profile. **Start from** picks empty (built-in rules only) or a copy of any
+  profile, global or a personal one. A copy takes everything (categories, general info lines, tables, viewers,
+  CPView sections) and is independent afterwards. The profile you pick is remembered by your browser only.
 - **History** keeps every saved version and restores any of them. **Import .user.xml** and **Export**
   exchange profiles with DiagnosticsView.
 - Never put customer names, addresses or case details in the shared **global** profile.
@@ -198,6 +264,14 @@ server a copy of its XMLs and the **default** profile uses them instead of the s
    service reads it as the account it runs as, so make it readable first: `chmod -R a+rX /path/to/dv-config`.
 3. **Check**: the How to page says which built-in rules the server loaded, or that it cannot read them.
 
+## API
+
+Everything the page does goes through a JSON API, so scripts and AI agents can use the tool fully: upload,
+browse, search (one cpinfo or all of them, including regular expressions), general info, tables, CPView,
+policy, categories and profiles. The guide with examples is [docs/api.md](docs/api.md); the **API** tab in the
+app lists every endpoint of the running server, `/api/docs` lets you try calls, and `/api/openapi.json` is the
+machine-readable description.
+
 ## Settings
 
 | Variable | Default | Meaning |
@@ -208,6 +282,7 @@ server a copy of its XMLs and the **default** profile uses them instead of the s
 | `CPV_DEFAULTS_DIR` | not set | Folder of DiagnosticsView rule XMLs to use as the built-in profile |
 | `CPV_GLOBAL_DIR` | `cpinfo_viewer/global_profile` (container image: `/data/global_profile`) | Where the shared global profile is kept. A missing or empty folder is filled with the shipped profile on start |
 | `CPV_RETENTION_DAYS` | `15` | Delete cpinfos this many days after they were added (`0` keeps them forever). **Keep** in the Library pins one |
+| `CPV_WATCHDOG_SECONDS` | `30` | Restart the server when it stops responding this long, and report it (`0` turns the watchdog off) |
 
 ## Profiles
 
@@ -220,7 +295,8 @@ Rules (categories, general info, table views) come in layers:
   browser. Saving writes those files, so improvements can be committed back to this repository. In Docker the
   container gives the mounted folder to the account it runs as (the owner of the checkout, else of the data
   folder), so a folder created by root no longer leaves the profile read-only.
-- **personal profiles**: anyone can create one; which profile you use is remembered by your browser.
+- **personal profiles**: anyone can create one, empty or as a copy of any other profile; which profile you
+  use is remembered by your browser.
 
 Profiles import and export DiagnosticsView `.user.xml` files.
 

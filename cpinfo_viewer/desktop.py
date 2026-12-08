@@ -37,6 +37,8 @@ def desktop_settings(env: dict, windows: bool) -> Settings:
         s.defaults_dir = Path(env["CPV_DEFAULTS_DIR"]).expanduser()
     if env.get("CPV_RETENTION_DAYS"):
         s.retention_days = int(env["CPV_RETENTION_DAYS"])
+    if env.get("CPV_WATCHDOG_SECONDS"):
+        s.watchdog_s = float(env["CPV_WATCHDOG_SECONDS"])
     return s
 
 
@@ -65,13 +67,6 @@ def main() -> None:
         return
     settings.data_dir.mkdir(parents=True, exist_ok=True)
 
-    import uvicorn
-
-    from .app import create_app
-
-    server = uvicorn.Server(uvicorn.Config(create_app(settings), host=settings.host, port=settings.port,
-                                           log_level="warning"))
-
     def opener() -> None:
         for _ in range(100):
             if already_running(settings.host, settings.port):
@@ -82,7 +77,15 @@ def main() -> None:
             time.sleep(0.2)
 
     threading.Thread(target=opener, daemon=True).start()
-    server.run()
+    if settings.watchdog_s > 0:
+        from .watchdog import supervise
+
+        sys.exit(supervise(settings, log_level="warning"))
+    import uvicorn
+
+    from .app import create_app
+
+    uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="warning")
 
 
 if __name__ == "__main__":

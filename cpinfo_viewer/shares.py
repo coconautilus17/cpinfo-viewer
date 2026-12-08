@@ -43,7 +43,8 @@ class ShareStore:
                     continue
 
     def get(self, code: str) -> dict:
-        row = self._con.execute("select entry_id, state, created_at from shares where code=?", (code,)).fetchone()
+        with self._lock:   # one connection shared by the server's threads (#6)
+            row = self._con.execute("select entry_id, state, created_at from shares where code=?", (code,)).fetchone()
         if row is None:
             raise KeyError(f"No share link {code!r}")
         return {"code": code, "entry": row[0], "state": json.loads(row[1]), "created_at": row[2]}

@@ -1,0 +1,151 @@
+# from /opt/CPsuite-R82/fw1/database/objects.C
+(
+	:netobj (netobj
+		: (lab-logserver
+			:type (host)
+			:sic_error_code (0)
+			:ipaddr (192.168.138.20)
+			:firewall (not-installed)
+			:event_analyzer (false)
+			:connection_state (communicating)
+			:svn_version_name (R82)
+			:log_server (true)
+			:reporting_server (false)
+			:log_indexer (true)
+			:management (false)
+			:sic_name (CN=lab-logserver,O=sandbox-lab-gaia..9woj3u)
+			:primary_management (false)
+		)
+		: (sandbox-lab-gaia
+			:type (host)
+			:sic_error_code (0)
+			:ipaddr (192.168.137.15)
+			:firewall (not-installed)
+			:event_analyzer (true)
+			:connection_state (communicating)
+			:svn_version_name (R82)
+			:log_server (true)
+			:reporting_server (true)
+			:log_indexer (true)
+			:management (true)
+			:sic_name (cn=cp_mgmt,o=sandbox-lab-gaia..9woj3u)
+			:primary_management (true)
+		)
+		: (lab-gw2
+			:type (gateway)
+			:cluster_object (ReferenceObject
+				:Uid ({84137EF9-D620-4AB6-B4E5-A45D69DF4B90})
+				:Name (lab-cluster)
+				:Table (network_objects)
+			)
+			:connection_state (communicating)
+			:sic_name (CN=lab-gw2,O=sandbox-lab-gaia..9woj3u)
+			:ipaddr (192.168.138.31)
+			:sic_error_code (0)
+			:firewall (installed)
+			:log_servers (
+				:self_log_server (false)
+				:send_logs_to (
+					: (ReferenceObject
+						:Uid ({730806A8-D06B-4606-A65A-E76AA1C4BE57})
+						:Name (lab-logserver)
+						:Table (network_objects)
+					)
+				)
+				:send_alerts_to (
+					: (ReferenceObject
+						:Uid ({1C30D58E-08C6-074B-A4D5-B3BB3737CE78})
+						:Name (sandbox-lab-gaia)
+						:Table (network_objects)
+					)
+					: (ReferenceObject
+						:Uid ({730806A8-D06B-4606-A65A-E76AA1C4BE57})
+						:Name (lab-logserver)
+						:Table (network_objects)
+					)
+				)
+				:backup_log_servers (
+					:0 (ReferenceObject
+						:Uid ({1C30D58E-08C6-074B-A4D5-B3BB3737CE78})
+						:Name (sandbox-lab-gaia)
+						:Table (network_objects)
+					)
+				)
+			)
+			:masters (
+				:0 (ReferenceObject
+					:Uid ({1C30D58E-08C6-074B-A4D5-B3BB3737CE78})
+					:Name (sandbox-lab-gaia)
+					:Table (network_objects)
+				)
+			)
+			:reporting_server (false)
+			:log_server (false)
+			:log_indexer (false)
+		)
+		: (lab-gw
+			:type (gateway)
+			:cluster_object (ReferenceObject
+				:Uid ({84137EF9-D620-4AB6-B4E5-A45D69DF4B90})
+				:Name (lab-cluster)
+				:Table (network_objects)
+			)
+			:connection_state (communicating)
+			:sic_name (CN=lab-gw,O=sandbox-lab-gaia..9woj3u)
+			:ipaddr (192.168.138.30)
+			:sic_error_code (48)
+			:firewall (installed)
+			:log_servers (
+				:self_log_server (false)
+				:send_logs_to (
+					: (ReferenceObject
+						:Uid ({730806A8-D06B-4606-A65A-E76AA1C4BE57})
+						:Name (lab-logserver)
+						:Table (network_objects)
+					)
+				)
+				:send_alerts_to (
+					: (ReferenceObject
+						:Uid ({1C30D58E-08C6-074B-A4D5-B3BB3737CE78})
+						:Name (sandbox-lab-gaia)
+						:Table (network_objects)
+					)
+					: (ReferenceObject
+						:Uid ({730806A8-D06B-4606-A65A-E76AA1C4BE57})
+						:Name (lab-logserver)
+						:Table (network_objects)
+					)
+				)
+				:backup_log_servers (
+					:0 (ReferenceObject
+						:Uid ({1C30D58E-08C6-074B-A4D5-B3BB3737CE78})
+						:Name (sandbox-lab-gaia)
+						:Table (network_objects)
+					)
+				)
+			)
+			:masters (
+				:0 (ReferenceObject
+					:Uid ({1C30D58E-08C6-074B-A4D5-B3BB3737CE78})
+					:Name (sandbox-lab-gaia)
+					:Table (network_objects)
+				)
+			)
+			:reporting_server (false)
+			:log_server (false)
+			:log_indexer (false)
+		)
+	)
+	:opsec (
+		: (Tufin_SecureTrack
+			:type (OPSEC_application)
+			:sic_error_code (0)
+			:host (
+				:type (refobj)
+				:refname (#_tufin-securetrack)
+			)
+			:connection_state (initialized)
+			:sic_name (CN=Tufin_SecureTrack,O=sandbox-lab-gaia..9woj3u)
+		)
+	)
+)

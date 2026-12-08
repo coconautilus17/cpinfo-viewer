@@ -21,16 +21,34 @@ def name_index(idx: IndexDB) -> NameIndex:
     return ni
 
 
+VS_PREFIX = re.compile(r"^\[VS \d+ [^\]]*\] |^/vs/\d+(?=/)")
+
+
+def base_name(name: str) -> str:
+    """A VS part's section name without its part prefix ("[VS 4 vs-b] netstat -nap" -> "netstat -nap",
+    "/vs/4/opt/x.elg" -> "/opt/x.elg"), so it joins the categories its unprefixed name is in."""
+    return VS_PREFIX.sub("", name, count=1)
+
+
+def _base_index(idx: IndexDB) -> tuple[NameIndex, dict[str, list[int]]]:
+    """Category matching by base names: a NameIndex over them, and the section ids for each."""
+    cached = getattr(idx, "_base_name_index", None)
+    if cached is None:
+        by_name: dict[str, list[int]] = {}
+        for s in idx.sections():
+            by_name.setdefault(base_name(s.name), []).append(s.id)
+        cached = (NameIndex(by_name), by_name)
+        idx._base_name_index = cached
+    return cached
+
+
 def _word_rx(word: str) -> re.Pattern:
     return re.compile(r"(?<![A-Za-z0-9])" + re.escape(word) + r"(?![A-Za-z0-9])", re.I)
 
 
 def _manual(cat: Category, idx: IndexDB) -> dict[int, str]:
-    ni = name_index(idx)
+    ni, by_name = _base_index(idx)
     why: dict[int, str] = {}
-    by_name: dict[str, list[int]] = {}
-    for s in idx.sections():
-        by_name.setdefault(s.name, []).append(s.id)
     for m in cat.members:
         matched, how = ni.match(m.name, m.regex)
         for n in matched:

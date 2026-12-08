@@ -1,0 +1,6 @@
+/opt/CPmds-R82/customers/Domain_A_Server/CPsuite-R82/fw1/database/CrlCache_1:
+39650145 4 -rw------- 1 root 548 Dec  3 21:05 rec_2e167320f3de594eb90737e2ad01a07d
+/opt/CPmds-R82/customers/Domain_A_Server/CPsuite-R82/fw1/database/SessionCache_1:
+16878304 4 -rw------- 1 root 2669 Dec  3 21:07 rec_0001CN=Domain_A_LogServer,O=Domain_A_Server..3zh5kr
+17086465 4 -rw------- 1 root 2667 Dec  3 21:05 rec_0001CN=lab-sme,O=lab-mds..2ysg3a
+19442747 4 -rw------- 1 root 2669 Nov 30 10:04 rec_0002CN=Domain_A_LogServer,O=Domain_A_Server..3zh5kr

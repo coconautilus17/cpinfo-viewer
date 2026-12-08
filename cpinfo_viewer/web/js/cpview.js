@@ -1,6 +1,6 @@
 // CPView history workspace: presets + explorer on the left, one chart per selected series on a shared time axis.
 import { api } from './api.js';
-import { h, clear, debounce, toast } from './util.js';
+import { h, clear, debounce, toast, dialog, prefs } from './util.js';
 import { drawChart, unitOf, fmtTime, seriesColor, CHART_MARGIN } from './charts.js';
 import { clampWin, zoomAt, panBy, toInput, fromInput } from './timewin.js';
 import { idFilter } from './idfilter.js';
@@ -23,6 +23,8 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
   }
   const full = ov.range;
   let schema = null;
+  let readonly = true;
+  try { readonly = (await api.profile(profile)).readonly; } catch { /* treat as read-only */ }
   const side = h('div', { class: 'cpv-side' });
   const main = h('div', { class: 'cpv-main' });
   const rangeLbl = h('span', { class: 'mono muted', style: { fontSize: '12px' } });
@@ -42,20 +44,24 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
   // ---------- left: presets + explorer ----------
   function drawSide() {
     clear(side);
+    const user = ov.presets.filter((c) => c.user), pre = ov.presets.filter((c) => !c.user);
     side.append(h('div', { class: 'group' }, 'Predefined', h('span', { class: 'muted' }, `${ov.samples} samples`)));
-    for (const c of ov.presets) {
-      side.append(h('div', { class: 'cpv-cat' }, c.name));
-      for (const s of c.series) {
-        const key = `${c.name}/${s.name}`;
-        const box = h('input', { type: 'checkbox' }); box.checked = state.selected.some((x) => x.key === key);
-        box.onchange = () => {
-          if (box.checked) state.selected.push({ key, cat: c.name, ...s }); else state.selected = state.selected.filter((x) => x.key !== key);
-          onChange(); drawCharts();
-        };
-        side.append(h('label', { class: 'trow' }, box, h('span', { class: 'lbl' }, s.name), h('span', { class: 'cnt' }, s.type)));
-      }
-    }
-    if (!ov.presets.length) side.append(h('div', { class: 'muted', style: { padding: '6px 12px' } }, 'No preset matches this database. Use the explorer.'));
+    for (const c of pre) side.append(drawSection(c, false));
+    if (!pre.length) side.append(h('div', { class: 'muted', style: { padding: '6px 12px' } }, 'No preset matches this database. Use the explorer.'));
+    const missing = ov.starter_missing || [];
+    side.append(h('div', { class: 'group' }, 'User defined'),
+      h('div', { class: 'cpv-save row' }, h('button', {
+        class: 'btn small', type: 'button', disabled: readonly, onclick: saveSection,
+        title: readonly ? `Profile ${profile} is read-only: pick global or your own profile to save sections.`
+          : 'Save the charts shown on the right as a section (new, or added to one of yours)',
+      }, 'Save charts as section'),
+      missing.length && !readonly ? h('button', {
+        class: 'btn small', type: 'button', onclick: restoreStarter,
+        title: `Add back the starter sections that ship with cpinfo-viewer and are missing here:\n${missing.join('\n')}`,
+      }, `Restore starter sections (${missing.length})`) : null));
+    for (const c of inBrowserOrder(user)) side.append(drawSection(c, true));
+    if (!user.length) side.append(h('div', { class: 'muted cpv-hint' }, 'Chart what you need (from Predefined or the Explorer), then Save charts as section.'));
+    else if (!readonly && user.length > 1) side.append(h('div', { class: 'muted cpv-hint' }, 'Drag a section by its name to reorder.'));
     side.append(h('div', { class: 'group' }, 'Explorer'));
     const q = h('input', { class: 'field', placeholder: 'Filter tables', 'aria-label': 'Filter tables', style: { margin: '6px 10px', width: 'calc(100% - 20px)' } });
     const list = h('div', {});
@@ -91,6 +97,145 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
     };
     q.oninput = debounce(drawTables, 200);
     drawTables();
+  }
+
+  // one section: its name and a checkbox per chart; a user-defined one can be dragged by its name to reorder
+  function drawSection(c, mine) {
+    const edit = mine && !readonly;
+    const box = h('div', { class: 'cpv-sec' });
+    const head = h('div', { class: 'cpv-cat row between' }, edit ? h('span', { class: 'cpv-grip', 'aria-hidden': 'true' }, '⋮⋮') : null,
+      h('span', { title: edit ? `${c.name} (drag to reorder)` : c.name }, c.name),
+      edit ? h('button', { class: 'btn tiny', type: 'button', title: `Delete section ${c.name}`, onclick: () => deleteSection(c.name) }, 'Delete') : null);
+    box.append(head);
+    if (edit) dragToReorder(box, head, c.name);
+    for (const s of c.series) {
+      const key = `${c.name}/${s.name}`;
+      const tick = h('input', { type: 'checkbox' }); tick.checked = state.selected.some((x) => x.key === key);
+      tick.onchange = () => {
+        if (tick.checked) state.selected.push({ key, cat: c.name, ...s }); else state.selected = state.selected.filter((x) => x.key !== key);
+        onChange(); drawCharts();
+      };
+      box.append(h('label', { class: 'trow' }, tick, h('span', { class: 'lbl' }, s.name),
+        edit ? h('button', { class: 'btn tiny', type: 'button', title: `Remove ${s.name} from ${c.name}`, onclick: (e) => { e.preventDefault(); removeSeries(c.name, s.name); } }, '×')
+          : h('span', { class: 'cnt' }, s.type)));
+    }
+    return box;
+  }
+
+  // drag a user-defined section by its name onto another one: it lands above or below it, saved at once
+  let dragging = null;
+  function dragToReorder(box, head, name) {
+    head.draggable = true;
+    head.addEventListener('dragstart', (e) => { dragging = name; e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', name); box.classList.add('dragging'); });
+    head.addEventListener('dragend', () => { dragging = null; box.classList.remove('dragging'); for (const b of side.querySelectorAll('.drop-before, .drop-after')) b.classList.remove('drop-before', 'drop-after'); });
+    const below = (e) => { const r = box.getBoundingClientRect(); return e.clientY > r.top + r.height / 2; };
+    box.addEventListener('dragover', (e) => {
+      if (!dragging || dragging === name) return;
+      e.preventDefault();
+      box.classList.toggle('drop-after', below(e)); box.classList.toggle('drop-before', !below(e));
+    });
+    box.addEventListener('dragleave', (e) => { if (!box.contains(e.relatedTarget)) box.classList.remove('drop-before', 'drop-after'); });
+    box.addEventListener('drop', async (e) => {
+      if (!dragging || dragging === name) return;
+      e.preventDefault();
+      const moved = dragging, after = below(e);
+      const order = fullOrder().filter((n) => n !== moved);
+      order.splice(order.indexOf(name) + (after ? 1 : 0), 0, moved);
+      saveOrder(order);
+      drawSide();
+    });
+  }
+
+  // user-defined sections live in the profile: one PUT per change, then the overview is read again
+  const sameSeries = (a, b) => a.table === b.table && a.axis_y === b.axis_y && (a.identifier || null) === (b.identifier || null);
+  const toSeries = (s) => ({ name: s.name, table: s.table, axis_x: s.axis_x || 'Timestamp', axis_y: s.axis_y, identifier: s.identifier || null, type: s.type || 'Line' });
+  async function refresh() {
+    ov = await api.cpview(entryId, state.source, profile);
+    await loadOrder();
+    drawSide();
+  }
+  // The order of user-defined sections is kept per browser and profile (prefs.cpviewOrder[profile]), so one person
+  // dragging never rearranges anyone else's list. Sections it does not name follow in the profile's order.
+  // profileOrder: every user-defined section of the profile (also those this database has no data for).
+  let profileOrder = [];
+  async function loadOrder() {
+    try { profileOrder = ((await api.profile(profile)).overrides.cpview || []).map((c) => c.name); } catch { profileOrder = []; }
+  }
+  const savedOrder = () => (prefs.get().cpviewOrder || {})[profile] || [];
+  function fullOrder() {
+    const saved = savedOrder(), all = [...new Set([...profileOrder, ...ov.presets.filter((c) => c.user).map((c) => c.name)])];
+    const rank = (n) => { const i = saved.indexOf(n); return i < 0 ? saved.length + all.indexOf(n) : i; };
+    return all.sort((a, b) => rank(a) - rank(b));
+  }
+  function saveOrder(order) {
+    // keep names of sections deleted for now, so Undo (or restoring them) puts them back in their place
+    const keep = savedOrder().filter((n) => !order.includes(n));
+    prefs.set({ cpviewOrder: { ...(prefs.get().cpviewOrder || {}), [profile]: [...order, ...keep] } });
+  }
+  function inBrowserOrder(sections) {
+    const order = fullOrder();
+    return [...sections].sort((a, b) => order.indexOf(a.name) - order.indexOf(b.name));
+  }
+  // put a section back as it was (Undo); this browser's order still holds its place
+  async function putBack(sec) {
+    try { await api.putCpviewSection(profile, sec.name, sec); toast(`Restored ${sec.name}.`); } catch (e) { toast(e.message, 5000); }
+    await refresh();
+  }
+  async function restoreStarter() {
+    try {
+      const r = await api.restoreCpviewStarter(profile);
+      toast(r.restored.length ? `Restored ${r.restored.length} starter section${r.restored.length === 1 ? '' : 's'}.` : 'Nothing to restore.', 4000);
+    } catch (e) { toast(e.message, 5000); }
+    await refresh();
+  }
+  async function saveSection() {
+    if (!state.selected.length) { toast('Chart something first (tick a preset or pick a column in the Explorer).'); return; }
+    const mine = ov.presets.filter((c) => c.user).map((c) => c.name);
+    const target = h('select', { class: 'field', 'aria-label': 'Section' }, new Option('New section', ''), mine.map((n) => new Option(`Add to ${n}`, n)));
+    const name = h('input', { class: 'field', 'aria-label': 'Section name', placeholder: 'Section name, for example Drops on eth1' });
+    target.onchange = () => { name.classList.toggle('hidden', !!target.value); };
+    const body = h('div', { style: { display: 'grid', gap: '8px', minWidth: '360px' } },
+      h('div', { class: 'muted' }, `${state.selected.length} chart${state.selected.length === 1 ? '' : 's'} shown now, saved in profile ${profile}.`), target, name);
+    if (!(await dialog('Save charts as section', body, [['Cancel', false], ['Save', true, 'primary']]))) return;
+    try {
+      let sec;
+      if (target.value) {
+        sec = (await api.cpviewSection(profile, target.value)).section;
+      } else {
+        if (!name.value.trim()) { toast('Give the section a name.'); return; }
+        sec = { name: name.value.trim(), series: [] };
+      }
+      for (const s of state.selected.map(toSeries)) {
+        if (sec.series.some((x) => sameSeries(x, s))) continue;
+        let n = s.name, i = 2;
+        while (sec.series.some((x) => x.name === n)) n = `${s.name} (${i++})`;
+        sec.series.push({ ...s, name: n });
+      }
+      await api.putCpviewSection(profile, target.value || sec.name, sec);
+      toast(`Saved section ${sec.name}.`);
+      await refresh();
+    } catch (e) { toast(e.message, 5000); }
+  }
+  async function removeSeries(secName, seriesName) {
+    try {
+      const before = (await api.cpviewSection(profile, secName)).section;
+      saveOrder(fullOrder());   // remember where it was
+      const sec = { ...before, series: before.series.filter((x) => x.name !== seriesName) };
+      if (sec.series.length) await api.putCpviewSection(profile, secName, sec);
+      else await api.deleteCpviewSection(profile, secName);
+      toast(`Removed ${seriesName} from ${secName}.`, 0, ['Undo', () => putBack(before)]);
+      await refresh();
+    } catch (e) { toast(e.message, 5000); }
+  }
+  // no confirmation: the toast's Undo puts it back (and Categories > History keeps every version)
+  async function deleteSection(secName) {
+    try {
+      const before = (await api.cpviewSection(profile, secName)).section;
+      saveOrder(fullOrder());
+      await api.deleteCpviewSection(profile, secName);
+      toast(`Deleted section ${secName}.`, 0, ['Undo', () => putBack(before)]);
+      await refresh();
+    } catch (e) { toast(e.message, 5000); }
   }
 
   // ---------- right: charts ----------
@@ -319,6 +464,7 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
   main.insertBefore(pc.el, charts);
   syncs.add(() => { const [s, e] = win(); rangeLbl.textContent = `${fmtTime(s, e - s)} to ${fmtTime(e, e - s)} · ${fmtSpan(e - s)}`; });
   for (const f of syncs) f();
+  if (!readonly) await loadOrder();
   drawSide();
   renderCards();
   let lastW = charts.clientWidth;

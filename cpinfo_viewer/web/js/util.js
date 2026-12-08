@@ -83,18 +83,30 @@ export function highlight(text, re) {
   return out;
 }
 
+// A search regex (Python syntax) as a browser RegExp, for highlighting and matching file names. A leading (?i)
+// becomes the i flag; a pattern the browser cannot read gives null (the server still answers the search).
+export function jsRegex(q, flags = '') {
+  let src = String(q || '');
+  if (src.startsWith('(?i)')) { src = src.slice(4); flags += 'i'; }
+  try { return new RegExp(src, flags); } catch { return null; }
+}
+
 export function queryRegex(q, mode) {
   q = (q || '').trim();
   if (!q) return null;
+  if (mode === 'regex') return jsRegex(q, 'g');
   const esc = q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   if (mode === 'contains') return new RegExp(esc, 'gi');
   return new RegExp('(?<![\\w])' + esc.split(/\s+/).join('\\s+') + '(?![\\w])', 'gi');
 }
 
-export function toast(msg, ms = 2200) {
-  const t = h('div', { class: 'toast', role: 'status' }, msg);
+// action: optional [label, fn], a button in the toast (Undo); the toast then stays 10 s unless ms says otherwise
+export function toast(msg, ms, action) {
+  for (const old of document.querySelectorAll('.toast.has-action')) if (action) old.remove();   // one Undo at a time
+  const t = h('div', { class: 'toast' + (action ? ' has-action' : ''), role: 'status' }, msg,
+    action ? h('button', { class: 'btn small toast-action', type: 'button', onclick: () => { t.remove(); action[1](); } }, action[0]) : null);
   document.body.append(t);
-  setTimeout(() => t.remove(), ms);
+  setTimeout(() => t.remove(), ms || (action ? 10000 : 2200));
 }
 
 export function dialog(title, body, buttons) {

@@ -38,6 +38,14 @@ def _value(item: InfoItem, idx: IndexDB, names: dict[str, int]) -> str | None:
 
 
 def evaluate(items: list[InfoItem], idx: IndexDB) -> dict[str, list[tuple[str, str]]]:
+    """Lines by tab, (label, value); a line with a hidden item is left out."""
+    return {tab: [(label, value) for label, value, hidden in rows if not hidden]
+            for tab, rows in evaluate_all(items, idx).items() if any(not r[2] for r in rows)}
+
+
+def evaluate_all(items: list[InfoItem], idx: IndexDB) -> dict[str, list[tuple[str, str, bool]]]:
+    """Every line by tab as (label, value, hidden), hidden ones included (to show and unhide them)."""
+    hidden = {(it.tab, it.label) for it in items if it.hidden}
     names = _first_by_name(idx)
     values: dict[tuple[str, str], list[str]] = {}
     order: list[tuple[str, str]] = []
@@ -53,7 +61,7 @@ def evaluate(items: list[InfoItem], idx: IndexDB) -> dict[str, list[tuple[str, s
             order.append(key)
         if v not in values[key]:
             values[key].append(v)
-    out: dict[str, list[tuple[str, str]]] = {}
+    out: dict[str, list[tuple[str, str, bool]]] = {}
     for tab, label in order:
-        out.setdefault(tab, []).append((label, ", ".join(values[(tab, label)])))
+        out.setdefault(tab, []).append((label, ", ".join(values[(tab, label)]), (tab, label) in hidden))
     return out

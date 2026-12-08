@@ -1,0 +1,27 @@
+# from /opt/CPmds-R82/conf/objects_5_0.C
+(
+	:network_objects (
+		: (lab-sme
+			:AdminInfo (
+				:ClassName (host_ckp)
+				:global_level (1)
+			)
+			:type (host)
+			:sic_error_code (0)
+			:ipaddr (192.168.140.30)
+			:firewall (not-installed)
+			:event_analyzer (true)
+			:connection_state (communicating)
+			:svn_version_name (R82)
+			:log_server (true)
+			:reporting_server (false)
+			:log_indexer (true)
+			:management (false)
+			:sic_name (CN=lab-sme,O=lab-mds..2ysg3a)
+			:primary_management (false)
+			:log_servers ()
+			:masters ()
+		)
+	)
+	:opsec ()
+)

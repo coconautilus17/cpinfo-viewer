@@ -1,0 +1,26 @@
+------------------------
+High Availability State (cphaprob state)
+------------------------
+
+Cluster Mode:   High Availability (Active Up) with IGMP Membership
+
+ID         Unique Address  Assigned Load   State          Name                                              
+
+1          10.10.10.1      0%              STANDBY        lab-gw         
+2 (local)  10.10.10.2      100%            ACTIVE         lab-gw2        
+
+
+Active PNOTEs: None
+
+Last member state change event:
+   Event Code:                 CLUS-114704
+   State change:               INIT -> ACTIVE
+   Reason for state change:    No other ACTIVE members have been found in the cluster
+   Event time:                 Mon Dec  7 10:50:12 2026
+
+Cluster failover count:
+   Failover counter:           0
+   Time of counter reset:      Mon Dec  7 10:05:29 2026 (reboot)
+
+
+

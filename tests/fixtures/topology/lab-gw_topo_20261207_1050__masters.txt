@@ -1,0 +1,14 @@
+------------------------------------------------------------------
+/opt/CPsuite-R82/fw1/conf/masters
+------------------------------------------------------------------
+[Policy]
+sandbox-lab-gaia
+[Log]
+lab-logserver
+[Alert]
+sandbox-lab-gaia
+lab-logserver
+[Backup]
+sandbox-lab-gaia
+
+

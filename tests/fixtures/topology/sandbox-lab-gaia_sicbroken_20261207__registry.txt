@@ -1,0 +1,11 @@
+("CheckPoint Repository Set"
+	: (
+			: (SIC
+				:ICAState ("[4]3")
+				:ICAdn ("o=sandbox-lab-gaia..9woj3u")
+				:HasCertificate ("[4]1")
+				:MySICname ("cn=cp_mgmt,o=sandbox-lab-gaia..9woj3u")
+				:CertPath ("/opt/CPshrd-R82/conf/sic_cert.p12")
+			)
+	)
+)

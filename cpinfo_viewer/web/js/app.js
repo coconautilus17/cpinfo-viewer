@@ -4,6 +4,8 @@ import * as library from './library.js';
 import * as viewer from './viewer.js';
 import * as categories from './categories.js';
 import * as howto from './howto.js';
+import * as apidoc from './apidoc.js';
+import { watchIncidents } from './incidents.js';
 
 const SCHEMES = [['paper', 'Paper'], ['cobalt', 'Cobalt'], ['classic', 'Classic'], ['phosphor', 'Phosphor'],
   ['blueprint', 'Blueprint'], ['swiss', 'Swiss'], ['solar', 'Solar'], ['graphite', 'Graphite']];
@@ -82,6 +84,9 @@ function route() {
   } else if (page === 'howto') {
     current = howto;
     howto.render(app, ctx);
+  } else if (page === 'api') {
+    current = apidoc;
+    apidoc.render(app, ctx);
   } else {
     current = library;
     library.render(app, ctx);
@@ -108,3 +113,4 @@ setupPrefs();
 try { await refreshProfiles(); } catch { /* server unreachable: the page shows its own error */ }
 window.addEventListener('hashchange', route);
 route();
+watchIncidents();

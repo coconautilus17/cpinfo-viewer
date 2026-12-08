@@ -24,6 +24,7 @@ Environment=CPV_HOST=0.0.0.0
 Environment=CPV_PORT=4434
 Environment=CPV_DATA_DIR=/data
 # Environment=CPV_RETENTION_DAYS=15
+# Environment=CPV_WATCHDOG_SECONDS=30
 # :Z relabels the folder for SELinux (RHEL, Fedora); harmless elsewhere.
 Volume=%h/cpinfo-viewer-data:/data:Z
 # Optional: Check Point's DiagnosticsView XMLs as the built-in profile

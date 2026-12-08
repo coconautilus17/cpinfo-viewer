@@ -1,0 +1,56 @@
+("CheckPoint Repository Set"
+	: (SOFTWARE
+		: (CheckPoint
+			: (SIC
+				:OTP ()
+				:MySICname ("CN=cp_mgmt_lab-mlm,O=lab-mds..2ysg3a")
+				:ICAdn ("O=lab-mds..2ysg3a")
+				:ICAip (192.168.140.10)
+				:HasCertificate ("[4]1")
+				:CertPath ("/opt/CPshrd-R82/conf/sic_cert.p12")
+			)
+		)
+	)
+)
+("CheckPoint Repository Set"
+	: (SOFTWARE
+		: (CheckPoint
+			: (PROVIDER-1
+				: (6.0
+					:CurrentLabel (R82)
+					:CurrentSP (5)
+					:MDSDIR ("/opt/CPmds-R82")
+					:PRODDIR ("/opt/CPmds-R82")
+					:AutoStart (1)
+					:IsConfigured (1)
+					:ProdActive (1)
+					:FWDIR ("/opt/CPmds-R82")
+					:CPLocalAuthDir ("/opt/CPshrd-R82/database/")
+					:LoginServer ("[4]0")
+					:Primary ("[4]0")
+					:TakeNumber (Unknown)
+					:InitiallyConfigured (1)
+					:DeleteObjFlush (30)
+					: (SP5
+						:CurrentMSP (5)
+						: (MSP5
+							:SilentUninstall ("rpm -e CPmds-R82")
+						)
+					)
+					: (HotFixes
+						:HOTFIX_R82_NEW_IMAGE (1)
+						:HOTFIX_R82_JUMBO_HF_MAIN (1)
+					)
+					: (HOTFIX_R82_JUMBO_HF_MAIN
+						:SilentUninstall (NONE)
+						:ping_package (1)
+						:Category ()
+						:RollbackPackage ("/opt/CPda/backup/CheckPoint#CPUpdates#All#6.0#5#5#BUNDLE_R82_JUMBO_HF_MAIN#132/LastTake/mds_backup_HOTFIX_R82_JUMBO_HF_MAIN.tgz")
+						:PackageFile (mds_HOTFIX_R82_JUMBO_HF_MAIN_GA_FULL.tgz)
+						:SU_Build_Take (998000034)
+					)
+				)
+			)
+		)
+	)
+)

@@ -1,0 +1,12 @@
+("CheckPoint Repository Set"
+	: (
+			: (SIC
+				:ICAdn ("O=lab-mds..2ysg3a")
+				:MySICname ("CN=lab-sme,O=lab-mds..2ysg3a")
+				:HasCertificate ("[4]1")
+				:CertPath ("/opt/CPshrd-R82/conf/sic_cert.p12")
+				:ICAip (192.168.140.10)
+				:OTP ()
+			)
+	)
+)

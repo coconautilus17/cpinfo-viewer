@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import gzip
 import shutil
+import re
 import tarfile
 import zlib
 from dataclasses import dataclass, field
@@ -25,6 +26,8 @@ class Materialized:
     info_path: Path | None
     extras: list[Path] = field(default_factory=list)
     kind: str = "cpinfo"          # "cpinfo", or "cpview" for a CPView history database uploaded on its own
+    domain_archives: list[Path] = field(default_factory=list)   # extras holding an MDS's customers/<server>/ files
+    vs_archives: list[Path] = field(default_factory=list)       # extras holding a VSX's per-VS files (vs/<id>/...)
 
 
 def _looks_like_cpinfo(head: bytes) -> bool:
@@ -68,10 +71,34 @@ def _safe_member_path(name: str) -> PurePosixPath | None:
     return p
 
 
-def _untar(src: Path, entry_dir: Path) -> Materialized:
+NESTED = (".info.tar.gz", ".info.tgz", ".info.gz")   # a cpinfo archive inside a tar (the MDS collection script)
+
+
+def _tar_has(p: Path, rx: str) -> bool:
+    """Whether a tar.gz's first 200 member names match rx."""
+    try:
+        with tarfile.open(p, "r:*") as tf:
+            return any(re.search(rx, m.name) for m in tf.getmembers()[:200])
+    except (tarfile.TarError, OSError, EOFError, zlib.error):
+        return False
+
+
+def _has_customers(p: Path) -> bool:
+    """A tar.gz holding an MDS's per-domain files (paths with /customers/<server>/)."""
+    return _tar_has(p, r"customers/")
+
+
+def _has_vs(p: Path) -> bool:
+    """A tar.gz holding a VSX's per-VS files from cpinfo_collect.sh (vs/<id>/cmd/, vs/<id>/files/)."""
+    return _tar_has(p, r"^(\./)?vs/\d+/(cmd|files)/")
+
+
+def _untar(src: Path, entry_dir: Path, settings: Settings) -> Materialized:
     extras_dir = entry_dir / "extras"
     info: Path | None = None
     extras: list[Path] = []
+    domain_archives: list[Path] = []
+    vs_archives: list[Path] = []
     try:
         with tarfile.open(src, "r:*") as tf:
             for m in tf:
@@ -82,6 +109,17 @@ def _untar(src: Path, entry_dir: Path) -> Materialized:
                     continue
                 fi = tf.extractfile(m)
                 if fi is None:
+                    continue
+                if info is None and rel.name.endswith(NESTED):
+                    nested = entry_dir / ".nested"
+                    with open(nested, "wb") as fo:
+                        shutil.copyfileobj(fi, fo, CHUNK)
+                    try:
+                        inner = materialize(nested, entry_dir, settings)
+                    finally:
+                        nested.unlink(missing_ok=True)
+                    info = inner.info_path
+                    extras += inner.extras
                     continue
                 head = fi.read(4096)
                 is_info = info is None and (
@@ -97,11 +135,15 @@ def _untar(src: Path, entry_dir: Path) -> Materialized:
                     info = dst
                 else:
                     extras.append(dst)
+                    if rel.name.endswith((".tgz", ".tar.gz")) and _has_customers(dst):
+                        domain_archives.append(dst)
+                    elif rel.name.endswith((".tgz", ".tar.gz")) and _has_vs(dst):
+                        vs_archives.append(dst)
     except tarfile.TarError as e:
         raise FormatError(f"The tar archive is truncated or corrupt ({e}).") from e
     if info is None:
         raise FormatError("No cpinfo file found inside the archive.")
-    return Materialized(info, extras)
+    return Materialized(info, extras, domain_archives=domain_archives, vs_archives=vs_archives)
 
 
 def materialize(original: Path, entry_dir: Path, settings: Settings) -> Materialized:
@@ -109,7 +151,7 @@ def materialize(original: Path, entry_dir: Path, settings: Settings) -> Material
     src = original
     tmp: Path | None = None
     if _is_gzip(src):
-        tmp = entry_dir / ".unpacked"
+        tmp = entry_dir / f".unpacked-{original.name}"   # unique per level: a nested archive unpacks here too
         _gunzip(src, tmp, settings.max_ratio)
         src = tmp
     try:
@@ -117,7 +159,7 @@ def materialize(original: Path, entry_dir: Path, settings: Settings) -> Material
             if f.read(16) == b"SQLite format 3\x00":
                 return Materialized(None, [], kind="cpview")
         if _is_tar(src):
-            result = _untar(src, entry_dir)
+            result = _untar(src, entry_dir, settings)
         else:
             with open(src, "rb") as f:
                 head = f.read(64 * 1024)

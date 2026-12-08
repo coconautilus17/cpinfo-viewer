@@ -215,3 +215,42 @@ def test_exclusions_remove_auto_picks_but_not_hand_picks(idx):
     assert _names(idx, c) == ["ethtool", "ethtool eth0", "netstat -nap"]
     ex = categories.excluded(c, idx)
     assert [(idx.sections()[i].name, why) for i, why in ex.items()] == [("ethtool eth1", "name: ethtool")]
+
+
+def test_global_profile_build_jumbo_kernel(tmp_path):
+    # shaped like an R82 cpinfo: "show version all" and the cpinfo -y "Hotfix versions" are subsections
+    eq, dash = "=" * 46, "-" * 24
+    text = "\n".join([
+        eq, "Gaia", eq, "", dash, "show version all", dash,
+        "CLINFR0771  Config lock is owned by admin. Use the command 'lock database override' to acquire the lock.",
+        "Product version Check Point Gaia R82", "OS build 779", "OS kernel version 4.18.0-372.9.1cpx86_64",
+        "OS edition 64-bit", "",
+        eq, "Versions", eq, "", dash, "Hotfix versions", dash,
+        "[CPshared]", "\tHOTFIX_R82_JUMBO_HF_MAIN\tTake:  132", "[CPUpdates]",
+        "\tBUNDLE_CME_AUTOUPDATE\tTake:  332", "\tBUNDLE_R82_JUMBO_HF_MAIN\tTake:  132", ""])
+    info = tmp_path / "r82.info"
+    info.write_text(text)
+    build_index(info, tmp_path / "i.db")
+    ix = IndexDB(tmp_path / "i.db", info)
+    shipped = Path(__file__).resolve().parent.parent / "cpinfo_viewer" / "global_profile"
+    items = xmlio.load_overrides_dir(shipped).info
+    assert general_info.evaluate(items, ix)["Device"] == [
+        ("Build", "779"), ("Jumbo Take", "132"), ("Kernel", "4.18.0-372.9.1cpx86_64")]
+
+
+def test_hidden_info_line_left_out_but_listed_with_include_hidden(idx):
+    v = InfoItem("Device", "Version", "FireWall-1 Version Information", 4,
+                 r"This is Check Point's software version\ +(\S+).*", False, [])
+    hid = InfoItem("Device", "Kernel", "uname -a", None, r"^Linux\s+\S+\s+(\S+)", False, [], hidden=True)
+    assert general_info.evaluate([v, hid], idx) == {"Device": [("Version", "R82")]}
+    assert general_info.evaluate_all([v, hid], idx) == {
+        "Device": [("Version", "R82", False), ("Kernel", "4.18.0-372.9.1cpx86_64", True)]}
+    assert general_info.evaluate([hid], idx) == {}          # a tab with only hidden lines disappears
+
+
+def test_global_profile_hides_management_version():
+    shipped = Path(__file__).resolve().parent.parent / "cpinfo_viewer" / "global_profile"
+    mv = [i for i in xmlio.load_overrides_dir(shipped).info if i.label == "Management Version"]
+    assert mv and all(i.hidden for i in mv)
+    text = xmlio.dump_dir(xmlio.load_overrides_dir(shipped), user=True)["GeneralInfo.user.xml"]
+    assert 'hidden="true"' in text and text.count('hidden=') == 1   # round-trips, only on the hidden line

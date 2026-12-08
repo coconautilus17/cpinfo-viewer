@@ -1,0 +1,324 @@
+{
+ "available": true,
+ "kind": "vsx",
+ "title": "VSX lab-vsx-cluster",
+ "this": "lab-vsx-cluster",
+ "nodes": [
+  {
+   "id": "lab-vsx-cluster",
+   "name": "lab-vsx-cluster",
+   "roles": [
+    "vsx_box"
+   ],
+   "tier": "management",
+   "cls": "VSX box",
+   "ip": "",
+   "version": "",
+   "sic": {
+    "name": "",
+    "state": "Trust",
+    "error_code": ""
+   },
+   "findings": [],
+   "members": [
+    "lab-vsx1",
+    "lab-vsx2"
+   ],
+   "cluster": null,
+   "this": true,
+   "missing": false,
+   "label": "members lab-vsx1, lab-vsx2",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "state": "",
+   "is_global": false,
+   "vsid": 0,
+   "domain": "Domain_A_Server",
+   "foreign": false,
+   "policy": "lab-vsx-cluster_VSX\nInstalled at:     8Dec2026 17:59:32\nThreat Prevention Policy: <No Policy>\nSIC Status:      Trust\n\nNumber of Virtual Systems allowed by license:          25\nVirtual Systems [active / configured]:                  3 / 3    \nVirtual Routers and Switches [active / configured]:     2 / 2    \nTotal connections [current / limit]:                   26 / 46500\n\nVirtual Devices Status\n======================\n\n ID  | Type & Name             | Access Control Policy | Installed at    | Threat Prevention Policy | SIC Stat\n-----+-------------------------+-----------------------+-----------------+--------------------------+---------\n   1 | W vsw-ext               | <Not Applicable>      |                 | <Not Applicable>         | Trust   \n   2 | R vr-core               | <Default Policy>      |  8Dec2026 17:53 | <No Policy>              | Trust   \n   3 | B vsbm-a                | LabVSBM               |  8Dec2026 17:58 | <No Policy>              | Trust   \n   4 | S vs-b                  | LabVSB                |  8Dec2026 17:59 | <No Policy>              | Trust   \n\nType: S - Virtual System, B - Virtual System in Bridge mode,\n      R - Virtual Router, W - Virtual Switch.",
+   "interfaces": [
+    {
+     "dev": "eth1",
+     "ip": "192.168.140.40",
+     "mask": "255.255.255.0",
+     "vlan": false
+    },
+    {
+     "dev": "eth2",
+     "ip": "",
+     "mask": "",
+     "vlan": false
+    }
+   ],
+   "wrps": [],
+   "routes": [
+    {
+     "dest": "192.168.140.0",
+     "mask": "255.255.255.0",
+     "dev": "eth1"
+    },
+    {
+     "dest": "10.20.20.0",
+     "mask": "255.255.255.0",
+     "dev": "eth2"
+    }
+   ],
+   "collected": true
+  },
+  {
+   "id": "vsw-ext",
+   "name": "vsw-ext",
+   "roles": [
+    "virtual_switch"
+   ],
+   "tier": "servers",
+   "cls": "Virtual Switch",
+   "ip": "",
+   "version": "",
+   "sic": {
+    "name": "",
+    "state": "Trust",
+    "error_code": ""
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "VS 1",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "state": "",
+   "is_global": false,
+   "vsid": 1,
+   "domain": "Domain_A_Server",
+   "policy": "",
+   "foreign": false,
+   "interfaces": [
+    {
+     "dev": "eth3",
+     "ip": "",
+     "mask": "",
+     "vlan": false
+    }
+   ],
+   "wrps": [],
+   "routes": [],
+   "collected": false
+  },
+  {
+   "id": "vr-core",
+   "name": "vr-core",
+   "roles": [
+    "virtual_router"
+   ],
+   "tier": "servers",
+   "cls": "Virtual Router",
+   "ip": "",
+   "version": "",
+   "sic": {
+    "name": "",
+    "state": "Trust",
+    "error_code": ""
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "VS 2",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "state": "",
+   "is_global": false,
+   "vsid": 2,
+   "domain": "Domain_A_Server",
+   "policy": "Default policy",
+   "foreign": false,
+   "interfaces": [
+    {
+     "dev": "eth5",
+     "ip": "172.16.30.1",
+     "mask": "255.255.255.0",
+     "vlan": false
+    }
+   ],
+   "wrps": [],
+   "routes": [
+    {
+     "dest": "172.16.30.0",
+     "mask": "255.255.255.0",
+     "dev": "eth5"
+    },
+    {
+     "dest": "172.16.20.2",
+     "mask": "255.255.255.255",
+     "dev": "wrpj257"
+    }
+   ],
+   "collected": false
+  },
+  {
+   "id": "vsbm-a",
+   "name": "vsbm-a",
+   "roles": [
+    "vs_bridge"
+   ],
+   "tier": "gateways",
+   "cls": "Virtual System in bridge mode",
+   "ip": "",
+   "version": "",
+   "sic": {
+    "name": "",
+    "state": "Trust",
+    "error_code": ""
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "VS 3",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "state": "",
+   "is_global": false,
+   "vsid": 3,
+   "domain": "Domain_A_Server",
+   "policy": "LabVSBM",
+   "foreign": false,
+   "interfaces": [
+    {
+     "dev": "eth4.10",
+     "ip": "",
+     "mask": "",
+     "vlan": true
+    },
+    {
+     "dev": "eth4.20",
+     "ip": "",
+     "mask": "",
+     "vlan": true
+    }
+   ],
+   "wrps": [],
+   "routes": [],
+   "collected": false
+  },
+  {
+   "id": "vs-b",
+   "name": "vs-b",
+   "roles": [
+    "virtual_system"
+   ],
+   "tier": "gateways",
+   "cls": "Virtual System",
+   "ip": "",
+   "version": "",
+   "sic": {
+    "name": "",
+    "state": "Trust",
+    "error_code": ""
+   },
+   "findings": [],
+   "members": [],
+   "cluster": null,
+   "this": false,
+   "missing": false,
+   "label": "VS 4",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "state": "",
+   "is_global": false,
+   "vsid": 4,
+   "domain": "Domain_B_Server",
+   "policy": "LabVSB",
+   "foreign": true,
+   "interfaces": [],
+   "wrps": [
+    {
+     "dev": "wrp256",
+     "peer": "wrpj256",
+     "to": 1,
+     "ip": "172.16.10.2",
+     "mask": "255.255.255.0"
+    },
+    {
+     "dev": "wrp257",
+     "peer": "wrpj257",
+     "to": 2,
+     "ip": "172.16.20.2",
+     "mask": "255.255.255.255"
+    }
+   ],
+   "routes": [
+    {
+     "dest": "172.16.10.0",
+     "mask": "255.255.255.0",
+     "dev": "wrp256"
+    },
+    {
+     "dest": "172.16.20.2",
+     "mask": "255.255.255.255",
+     "dev": "wrp257"
+    },
+    {
+     "dest": "0.0.0.0",
+     "mask": "0.0.0.0",
+     "dev": "wrp257"
+    }
+   ],
+   "collected": false
+  }
+ ],
+ "edges": [
+  {
+   "from": "vsw-ext",
+   "to": "lab-vsx-cluster",
+   "kind": "hosted_on",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "label": ""
+  },
+  {
+   "from": "vr-core",
+   "to": "lab-vsx-cluster",
+   "kind": "hosted_on",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "label": ""
+  },
+  {
+   "from": "vsbm-a",
+   "to": "lab-vsx-cluster",
+   "kind": "hosted_on",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "label": ""
+  },
+  {
+   "from": "vs-b",
+   "to": "lab-vsx-cluster",
+   "kind": "hosted_on",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "label": ""
+  },
+  {
+   "from": "vs-b",
+   "to": "vsw-ext",
+   "kind": "wrp",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "label": "wrp256 172.16.10.2"
+  },
+  {
+   "from": "vs-b",
+   "to": "vr-core",
+   "kind": "wrp",
+   "source": "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+   "label": "wrp257 172.16.20.2"
+  }
+ ],
+ "findings_count": {
+  "error": 0,
+  "warn": 0,
+  "note": 0
+ },
+ "sources": [
+  "VSX stat",
+  "/opt/CPsuite-R82/fw1/state/local/VSX/local.vsall",
+  "/opt/CPsuite-R82/fw1/state/local/VSX/local.sic_name"
+ ],
+ "notes": []
+}

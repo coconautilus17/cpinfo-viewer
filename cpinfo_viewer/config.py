@@ -30,6 +30,8 @@ class Settings:
     global_dir: Path = field(default_factory=_global_dir)
     retention_days: int = 15          # delete cpinfos this many days after they were added; 0 keeps them forever
     retention_check_s: float = 3600   # how often the server looks for expired cpinfos
+    watchdog_s: float = 30            # restart the server when it stops responding this long; 0 turns it off
+    watchdog_child: bool = False      # set in the server process that runs under the watchdog's supervisor
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -45,4 +47,5 @@ class Settings:
             inbox_interval_s=float(e.get("CPV_INBOX_INTERVAL", "5")),
             global_dir=Path(e["CPV_GLOBAL_DIR"]).expanduser() if e.get("CPV_GLOBAL_DIR") else _global_dir(),
             retention_days=int(e.get("CPV_RETENTION_DAYS", "15")),
+            watchdog_s=float(e.get("CPV_WATCHDOG_SECONDS", "30")),
         )

@@ -139,6 +139,63 @@ def test_search_rebuilt_after_restart(tmp_path, modern_info):
     lb2.close()
 
 
+# ---------- optional full index ----------
+def test_full_index_build_and_remove(lib, modern_info):
+    from cpinfo_viewer.index import full_db_path
+    e = lib.wait_search(lib.wait(_upload(lib, modern_info).id, 30).id, 30)
+    assert e.full_status == "" and not lib.index(e.id).full_ready()
+    plain = lib.index(e.id).search("licyser", mode="contains")
+    assert lib.build_full_index(e.id).full_status == "building"
+    e2 = lib.wait_full(e.id, 30)
+    assert e2.full_status == "ready" and e2.full_progress == 1.0
+    assert e2.full_bytes > 0 and e2.disk_bytes >= e.disk_bytes + e2.full_bytes
+    assert lib.build_full_index(e.id).full_status == "ready"          # asking again changes nothing
+    idx = lib.index(e.id)
+    assert idx.full_ready() and idx.search("licyser", mode="contains") == plain
+    e3 = lib.remove_full_index(e.id)
+    assert e3.full_status == "" and e3.full_bytes == 0 and e3.disk_bytes == e.disk_bytes
+    assert not full_db_path(lib.entry_dir(e.id) / "index.db").exists()
+    assert not lib.index(e.id).full_ready() and lib.index(e.id).search("licyser", mode="contains") == plain
+
+
+def test_full_index_asked_while_search_builds(lib, modern_info):
+    e = lib.wait(_upload(lib, modern_info).id, 30)
+    lib.build_full_index(e.id)                      # search index may still be building: it follows it
+    assert lib.wait_full(lib.wait_search(e.id, 30).id, 30).full_status == "ready"
+
+
+def test_full_index_rebuilt_after_reindex(lib, modern_info):
+    e = lib.wait_search(lib.wait(_upload(lib, modern_info).id, 30).id, 30)
+    lib.build_full_index(e.id)
+    lib.wait_full(e.id, 30)
+    lib.reindex(e.id)
+    e = lib.wait_full(lib.wait_search(lib.wait(e.id, 30).id, 30).id, 30)
+    assert e.full_status == "ready" and lib.index(e.id).full_ready()
+
+
+def test_full_index_refused_when_not_possible(lib, modern_info):
+    from cpinfo_viewer.library import NotReady
+    e = lib.wait_search(lib.wait(_upload(lib, modern_info).id, 30).id, 30)
+    with lib._lock:
+        cur = lib.get(e.id); cur.full_status = "building"; lib._save(cur)
+    with pytest.raises(NotReady):
+        lib.remove_full_index(e.id)                 # not while it is being built
+
+
+def test_full_index_resumed_after_restart(tmp_path, modern_info):
+    rs = xmlio.load_dir(STARTER)
+    s = Settings(data_dir=tmp_path / "d")
+    lb = Library(s, lambda: rs)
+    e = lb.wait_search(lb.wait(_upload(lb, modern_info).id, 30).id, 30)
+    lb.close()
+    con = __import__("sqlite3").connect(tmp_path / "d" / "library.db")
+    con.execute("update entries set full_status='building', full_progress=0.4 where id=?", (e.id,))
+    con.commit(); con.close()
+    lb2 = Library(s, lambda: rs)
+    assert lb2.wait_full(e.id, 30).full_status == "ready" and lb2.index(e.id).full_ready()
+    lb2.close()
+
+
 # ---------- retention ----------
 def _age(lib, entry_id, days):
     """Pretend an entry was added `days` ago."""
@@ -198,3 +255,61 @@ def test_retention_never_deletes_while_indexing(tmp_path, modern_info):
 def test_retention_from_env(monkeypatch):
     monkeypatch.setenv("CPV_RETENTION_DAYS", "30")
     assert Settings.from_env().retention_days == 30
+
+
+def test_index_job_appends_domain_files(lib, modern_gz, tmp_path):
+    # the MDS collection script's tar: nested cpinfo plus domains.tgz with each domain's files
+    dom = io.BytesIO()
+    import tarfile
+    with tarfile.open(fileobj=dom, mode="w:gz") as tf:
+        data = b"DOMAIN_CPD_MARKER started\n"
+        ti = tarfile.TarInfo("opt/CPmds-R82/customers/D1/CPshrd-R82/log/cpd.elg")
+        ti.size = len(data)
+        tf.addfile(ti, io.BytesIO(data))
+    t = tmp_path / "lab-mds_mds_20261207_2229.tar"
+    with tarfile.open(t, "w") as tf:
+        for name, data in (("x/lab-mds.info.gz", modern_gz.read_bytes()), ("x/domains.tgz", dom.getvalue())):
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+    e = lib.wait(_upload(lib, t).id, 30)
+    assert e.status == "ready", e.error
+    names = [s.name for s in lib.index(e.id).sections()]
+    assert "/opt/CPmds-R82/customers/D1/CPshrd-R82/log/cpd.elg" in names
+    assert lib.wait_search(e.id, 30).search_status == "ready"
+    assert lib.index(e.id).search("DOMAIN_CPD_MARKER")
+    lib.reindex(e.id)                       # the domain files survive a re-index (rebuilt from attached/)
+    assert lib.wait(e.id, 30).status == "ready"
+    assert "/opt/CPmds-R82/customers/D1/CPshrd-R82/log/cpd.elg" in [s.name for s in lib.index(e.id).sections()]
+
+
+def test_attach_while_indexing_409(tmp_path, modern_gz):
+    from cpinfo_viewer.library import NotReady
+    rs = xmlio.load_dir(STARTER)
+    lb = Library(Settings(data_dir=tmp_path / "data"), lambda: rs, start_jobs=False)   # stays "indexing"
+    try:
+        e = _upload(lb, modern_gz)
+        arc = tmp_path / "AllSmartEvent.out.tgz"
+        arc.write_bytes(b"irrelevant")
+        with pytest.raises(NotReady):
+            lb.attach(e.id, arc.name, arc)
+    finally:
+        lb.close()
+
+
+def test_second_attachment_numbered(lib, modern_gz, tmp_path):
+    import tarfile
+    e = lib.wait(_upload(lib, modern_gz).id, 30)
+    for i in (1, 2):
+        arc = tmp_path / f"sme{i}.tgz"
+        with tarfile.open(arc, "w:gz") as tf:
+            data = f"RFL {i}\n".encode()
+            ti = tarfile.TarInfo("opt/CPrt-R82/log/RFL.log")
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+        lib.attach(e.id, arc.name, arc)
+        e = lib.wait(e.id, 30)
+    names = [s.name for s in lib.index(e.id).sections()]
+    assert "/SmartEventCollectLogs/opt/CPrt-R82/log/RFL.log" in names
+    assert "/SmartEventCollectLogs/2/opt/CPrt-R82/log/RFL.log" in names
+    assert [a["n"] for a in e.attachments] == [1, 2]

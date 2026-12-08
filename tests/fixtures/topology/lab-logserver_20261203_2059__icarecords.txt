@@ -1,0 +1,3 @@
+/opt/CPsuite-R82/fw1/database/SessionCache_1:
+34790832 4 -rw------- 1 root 2611 Dec  3 20:59 rec_0001cn=cp_mgmt,o=sandbox-lab-gaia..9woj3u
+35521241 4 -rw------- 1 root 2699 Dec  3 20:55 rec_0002cn=cp_mgmt,o=sandbox-lab-gaia..9woj3u

@@ -172,3 +172,17 @@ def make_policy_info(out_dir: Path) -> Path:
     p = out_dir / "policy.info"
     p.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
     return p
+
+
+def make_topology_info(out_dir: Path) -> Path:
+    """The synthetic cpinfo plus the lab management's objects_5_0.C, registry SIC block and ICA records
+    (tests/fixtures/topology), so the topology map has a management to draw."""
+    fx = Path(__file__).parent / "topology"
+    stem = "sandbox-lab-gaia_topo_20261207_1050"
+    lines = build_lines()
+    lines += emb("/opt/CPsuite-R82/fw1/conf/objects_5_0.C") + (fx / f"{stem}__objects.txt").read_text().split("\n")
+    lines += emb("/opt/CPshrd-R82/registry/HKLM_registry.data") + (fx / f"{stem}__registry.txt").read_text().split("\n")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    p = out_dir / "topology.info"
+    p.write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+    return p

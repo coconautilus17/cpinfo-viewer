@@ -1,0 +1,15 @@
+/opt/CPmds-R82/customers/Domain_A_LogServer/CPsuite-R82/fw1/database/CrlCache_1:
+18759495 4 -rw------- 1 root 548 Dec  3 21:04 rec_8ebd1100e4b68b7895fecd2d98125264
+/opt/CPmds-R82/customers/Domain_A_LogServer/CPsuite-R82/fw1/database/SessionCache_1:
+34581916 4 -rw------- 1 root 2668 Dec  3 21:05 rec_0001CN=lab-sme,O=lab-mds..2ysg3a
+34581906 4 -rw------- 1 root 2735 Dec  3 21:07 rec_0001cn=cp_mgmt,o=Domain_A_Server..3zh5kr
+39407980 4 -rw------- 1 root 2735 Dec  3 21:06 rec_0002cn=cp_mgmt,o=Domain_A_Server..3zh5kr
+/opt/CPmds-R82/customers/Domain_B_LogServer/CPsuite-R82/fw1/database/CrlCache_1:
+1528489 4 -rw------- 1 root 548 Dec  3 21:04 rec_8ebd1100e4b68b7895fecd2d98125264
+/opt/CPmds-R82/customers/Domain_B_LogServer/CPsuite-R82/fw1/database/SessionCache_1:
+36567617 4 -rw------- 1 root 2668 Dec  3 21:05 rec_0001CN=lab-sme,O=lab-mds..2ysg3a
+36567602 4 -rw------- 1 root 2736 Dec  3 21:07 rec_0001cn=cp_mgmt,o=Domain_B_Server..2spwsw
+36752784 4 -rw------- 1 root 2736 Dec  3 21:06 rec_0002cn=cp_mgmt,o=Domain_B_Server..2spwsw
+/opt/CPmds-R82/database/SessionCache_1:
+50591926 4 -rw------- 1 root 2581 Dec  3 21:13 rec_0001cn=cp_mgmt,o=lab-mds..2ysg3a
+50591826 4 -rw------- 1 root 2669 Dec  3 21:06 rec_0002cn=cp_mgmt,o=lab-mds..2ysg3a

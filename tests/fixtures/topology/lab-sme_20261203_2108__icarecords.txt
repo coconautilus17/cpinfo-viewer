@@ -1,0 +1,4 @@
+/opt/CPsuite-R82/fw1/database/SessionCache_1:
+34823747 4 -rw------- 1 root 2595 Nov 30 10:36 rec_0001CN=cp_mgmt_lab-mlm,O=lab-mds..2ysg3a
+34785503 4 -rw------- 1 root 2670 Dec  3 21:06 rec_0001cn=cp_mgmt,o=lab-mds..2ysg3a
+34823712 4 -rw------- 1 root 2669 Dec  3 21:06 rec_0002cn=cp_mgmt,o=lab-mds..2ysg3a

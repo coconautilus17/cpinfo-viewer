@@ -4,12 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "cpinfo-viewer"
-version = "0.2.3"
+version = "0.3.0"
 description = "Browser-based viewer and library for Check Point cpinfo diagnostic files"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.11"
-dependencies = ["fastapi>=0.110", "uvicorn[standard]>=0.27"]
+# opentelemetry-api 1.46 breaks the telemetry FastAPI 0.165 runs on every request (issue #8); lift the cap once fixed.
+dependencies = ["fastapi>=0.110", "uvicorn[standard]>=0.27", "opentelemetry-api<1.46"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "httpx>=0.27"]
@@ -21,7 +22,7 @@ cpinfo-viewer = "cpinfo_viewer.cli:main"
 include = ["cpinfo_viewer*"]
 
 [tool.setuptools.package-data]
-cpinfo_viewer = ["web/**/*", "starter_profile/*.xml", "global_profile/*.xml", "global_profile/README.md"]
+cpinfo_viewer = ["web/**/*", "starter_profile/*.xml", "global_profile/*.xml", "global_profile/README.md", "cpview_starter/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

@@ -22,11 +22,15 @@ def main(argv: list[str] | None = None) -> None:
         settings.port = args.port
     if args.data_dir:
         settings.data_dir = args.data_dir.expanduser()
+    print(f"cpinfo-viewer on http://{settings.host}:{settings.port}  (data: {settings.data_dir.resolve()})")
+    if settings.watchdog_s > 0:
+        from .watchdog import supervise
+
+        raise SystemExit(supervise(settings, log_level="info"))
     import uvicorn
 
     from .app import create_app
 
-    print(f"cpinfo-viewer on http://{settings.host}:{settings.port}  (data: {settings.data_dir.resolve()})")
     uvicorn.run(create_app(settings), host=settings.host, port=settings.port, log_level="info")
 
 

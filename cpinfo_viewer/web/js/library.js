@@ -14,6 +14,8 @@ export function destroy() {
 }
 
 const NO_CASE = '(no case number)';
+const SME_ABOUT = 'Add the output of SmartEventCollectLogs (AllSmartEvent.out.tgz) to this cpinfo: its logs become searchable '
+  + 'next to the cpinfo\'s own, under /SmartEventCollectLogs/. Run it once per machine; on an MDS it already covers every domain.';
 
 // ---------- shared data ----------
 function model(e) {
@@ -27,7 +29,59 @@ function model(e) {
     collected: f.Date || '', uploaded: fmtDate(e.uploaded_at), size: fmtBytes(e.size_bytes), status,
     statusClass: e.status, error: e.error || '', extras: e.extras || [], ready: e.status === 'ready',
     keep: !!e.keep, expires: expiryText(e),
+    full: e.full_status || '', fullText: fullText(e),
+    canFull: e.status === 'ready' && e.kind !== 'cpview' && e.search_status !== 'failed',
+    sme: (e.attachments || []).filter((a) => a.kind === 'smecollect'),
+    vs: (e.attachments || []).filter((a) => a.kind === 'vs'),
+    vsCtx: f['VSX context'] || '',
+    canAttach: e.status === 'ready' && e.kind !== 'cpview',
   };
+}
+
+// A VSX capture: the box with its VS captures, or a virtual system on its own (it joins its box's VS0 when that arrives)
+function vsxChip(m) {
+  if (m.vs.length) {
+    return h('span', { class: 'chip lib-sme', title: 'VS captures in this entry: ' + m.vs.map((a) => `VS ${a.vsid} ${a.name}`).join(', ') },
+      `VSX, ${m.vs.length} VS capture${m.vs.length === 1 ? '' : 's'}`);
+  }
+  if (m.vsCtx && m.vsCtx !== '0') {
+    return h('span', { class: 'chip lib-sme', title: 'A virtual system\'s cpinfo. It joins its box\'s VS0 cpinfo when that is added.' },
+      `VS ${m.vsCtx} only`);
+  }
+  return null;
+}
+
+// The optional full index, as shown next to the status
+function fullText(e) {
+  if (e.full_status === 'building') return `full index ${Math.round((e.full_progress || 0) * 100)}%`;
+  if (e.full_status === 'ready') return `full index, ${fmtBytes(e.full_bytes)}`;
+  if (e.full_status === 'failed') return 'full index failed';
+  return '';
+}
+
+const FULL_ABOUT = 'The full index is closer to how DiagnosticsView searches: it indexes every piece of text, so "contains" and regex '
+  + 'searches read only the parts of the cpinfo that can match instead of all of it. On big cpinfos that is much '
+  + 'faster, and it helps most when searching several cpinfos at once. Normal word searches are already fast '
+  + 'without it, and the results are the same either way.';
+
+// Measured on 8 lab cpinfos (230 to 510 MB uncompressed), one user, typical searches; the results were identical.
+const FULL_SPEED = [
+  ['Word search', '', 'fast', 'same'],
+  ['Contains', '', 'about 250 ms', 'about 12 ms'],
+  ['Regex with plain text in it', 'Take:\\s*(\\d+)', '490 ms', '5 ms'],
+  ['Regex, case-insensitive', '(?i)segmentation fault', '1.4 s', '12 ms'],
+  ['The same regex across all 8 cpinfos', '', '9.6 s', '90 ms'],
+  ['Regex with no plain text of 3+ characters', '\\d+\\.\\d+', 'reads all', 'same'],
+];
+
+function fullSpeedTable() {
+  return h('div', {},
+    h('table', { class: 'lib-full-cmp' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Search'), h('th', {}, 'Normal index'), h('th', {}, 'Full index'))),
+      h('tbody', {}, FULL_SPEED.map(([what, ex, normal, full]) => h('tr', {}, h('td', {}, what, ex ? h('code', { class: 'lib-full-ex' }, ex) : null), h('td', { class: 'mono' }, normal), h('td', { class: 'mono' }, full))))),
+    h('p', { class: 'muted' }, 'Measured on 8 lab cpinfos of 230 to 510 MB uncompressed, results identical either way. Production '
+      + 'cpinfos are larger, so the gap grows. With 50 people searching at once, some regex searches hit the 20 s limit '
+      + 'without it; with it, a typical regex search took under 1 s.'));
 }
 
 // "deleted in 12 days" / "deleted today" / "kept"; empty when retention is off
@@ -110,12 +164,33 @@ export function render(root, ctx) {
       title: m.keep ? 'Kept: retention will not delete it. Click to let it expire again.' : `Keep it past the ${retentionDays}-day retention`,
       onclick: stop(async () => { try { await api.patchEntry(m.id, { keep: !m.keep }); } catch (err) { toast(err.message); } refresh(); }) }, m.keep ? 'Unkeep' : 'Keep') : null,
     m.statusClass === 'failed' ? h('button', { class: 'btn small', type: 'button', onclick: stop(async () => { await api.reindex(m.id); refresh(); }) }, 'Re-index') : null,
+    m.canFull && (m.full === '' || m.full === 'failed') ? h('button', { class: 'btn small', type: 'button',
+      title: 'Faster "contains" and regex search for this cpinfo, at the cost of more disk. Use only when needed.',
+      onclick: stop(() => buildFull(m.e)) }, 'Full index') : null,
+    m.canFull && m.full === 'ready' ? h('button', { class: 'btn small', type: 'button',
+      title: `Remove the full index and free ${fmtBytes(m.e.full_bytes)}. Search keeps working with the normal index.`,
+      onclick: stop(() => removeFull(m.e)) }, 'Remove full index') : null,
+    m.canAttach ? h('button', { class: 'btn small', type: 'button', title: SME_ABOUT, onclick: stop(() => attachSme(m)) }, 'Attach SmartEvent logs') : null,
     h('button', { class: 'btn small', type: 'button', onclick: stop(() => remove(m.e)) }, 'Delete'),
   ].filter(Boolean);
+  const attachSme = (m) => {
+    const pick = h('input', { type: 'file', accept: '.tgz,.tar,.gz' });
+    pick.onchange = async () => {
+      const f = pick.files[0];
+      if (!f) return;
+      toast(`Attaching ${f.name}; the cpinfo re-indexes.`);
+      try { await api.attach(m.id, f); } catch (err) { toast(err.message); }
+      refresh();
+    };
+    pick.click();
+  };
   const extras = (m) => (m.extras.length ? h('div', { class: 'lib-extras' }, 'Extras: ',
     m.extras.map((x) => h('a', { href: api.extraUrl(m.id, x), download: '', onclick: (ev) => ev.stopPropagation() }, x))) : null);
   const statusEl = (m) => h('span', { class: 'lib-status' }, h('span', { class: 'status ' + m.statusClass, title: m.error }, m.status),
-    m.expires ? h('span', { class: 'lib-expiry' + (m.keep ? ' kept' : '') }, m.expires) : null);
+    m.expires ? h('span', { class: 'lib-expiry' + (m.keep ? ' kept' : '') }, m.expires) : null,
+    m.fullText ? h('span', { class: 'lib-full' + (m.full === 'failed' ? ' failed' : ''), title: FULL_ABOUT }, m.fullText) : null,
+    m.sme.length ? h('span', { class: 'chip lib-sme', title: 'SmartEventCollectLogs attached: ' + m.sme.map((a) => a.name).join(', ') }, 'SmartEvent logs') : null,
+    vsxChip(m));
   const errorEl = (m) => (m.error ? h('div', { class: 'muted lib-error' }, m.error) : null);
   const facts = (m) => [['Case #', m.caseNo], ['Host', m.host], ['Type', m.type], ['Version', m.version], ['Collected', m.collected],
     ['Uploaded', m.uploaded], ['Size', m.size], ['File', m.file]];
@@ -261,7 +336,8 @@ export function render(root, ctx) {
     try { entries = await api.entries(S.query); } catch (e) { toast(e.message); return; }
     api.usage().then((u) => { usageText.textContent = `${u.entries} cpinfos, ${fmtBytes(u.total_disk_bytes)} on disk`; }).catch(() => {});
     draw();
-    const busy = entries.some((e) => e.status === 'indexing' || (e.status === 'ready' && e.search_status === 'building'));
+    const busy = entries.some((e) => e.status === 'indexing' || (e.status === 'ready' && e.search_status === 'building')
+      || e.full_status === 'building');
     clearInterval(timer);
     timer = busy ? setInterval(refresh, 1500) : null;
   }
@@ -275,6 +351,30 @@ export function render(root, ctx) {
     [['Cancel', false], ['Save', true, 'primary']]);
     if (!ok) return;
     try { await api.patchEntry(e.id, { nickname: n.value, case_number: c.value, note: note.value }); } catch (err) { toast(err.message); }
+    refresh();
+  }
+
+  async function buildFull(e) {
+    const ok = await dialog('Build a full index?', h('div', { class: 'lib-full-about' },
+      h('p', {}, FULL_ABOUT),
+      fullSpeedTable(),
+      h('p', {}, h('b', {}, 'It takes much more disk. '), 'It adds roughly a sixth to a quarter of the uncompressed cpinfo (40 MB '
+        + 'for a 230 MB one, so 500 to 750 MB for a 3 GB one), on top of the normal index. Build it only for a '
+        + 'cpinfo you need to search this way, and remove it when you are done.'),
+      h('p', { class: 'muted' }, 'It is built in the background; the cpinfo stays usable meanwhile. Deleting the cpinfo, or '
+        + 'retention, removes it too.')),
+    [['Cancel', false], ['Build full index', true, 'primary']]);
+    if (!ok) return;
+    try { await api.buildFullIndex(e.id); } catch (err) { toast(err.message); }
+    refresh();
+  }
+
+  async function removeFull(e) {
+    const ok = await dialog('Remove the full index?', h('p', {}, `This frees ${fmtBytes(e.full_bytes)}. Search keeps working `
+      + 'with the normal index: word searches stay fast, "contains" and regex searches read the whole cpinfo again.'),
+    [['Cancel', false], ['Remove full index', true, 'primary']]);
+    if (!ok) return;
+    try { await api.removeFullIndex(e.id); } catch (err) { toast(err.message); }
     refresh();
   }
 

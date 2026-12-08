@@ -114,13 +114,67 @@ def test_section_lines_paging_large(big_info, tmp_path):
     print(f"\nbig fixture: info {big_info.stat().st_size} B, index {db.stat().st_size} B, build {build_s:.1f}s")
 
 
-def test_contains_with_trigram_index(modern_info, tmp_path):
-    db = tmp_path / "tri.db"
-    build_index(modern_info, db, trigram=True)
+@pytest.fixture(scope="module")
+def full(modern_info, tmp_path_factory):
+    db = tmp_path_factory.mktemp("full") / "index.db"
+    build_index(modern_info, db, full=True)
+    return IndexDB(db, modern_info)
+
+
+SAME_QUERIES = [("contains", "licyser"), ("contains", "policy"), ("contains", "ab"), ("contains", "no such text here"),
+                ("word", "policy"), ("regex", r"Build \d+"), ("regex", r"(?i)securexl"), ("regex", r"^\s*fw\w+"),
+                ("regex", r"eth[0-9]+:\s"), ("regex", r"(foo|policy)"), ("regex", r"lic(yser)?"), ("regex", r"\d{3,}")]
+
+
+@pytest.mark.parametrize("mode,q", SAME_QUERIES)
+def test_full_index_gives_the_same_hits(idx, full, mode, q):
+    assert full.full_ready() and not idx.full_ready()
+    for scope in (None, [s.id for s in idx.sections()][:5]):
+        a = [(h.section_id, h.line, h.snippet) for h in idx.search(q, mode=mode, section_ids=scope, limit=10_000)]
+        b = [(h.section_id, h.line, h.snippet) for h in full.search(q, mode=mode, section_ids=scope, limit=10_000)]
+        assert a == b
+
+
+def test_full_index_reads_only_matching_chunks(full):
+    total = 0
+    for _a, _b, pool in full._shard_pools:
+        with pool.use() as con:
+            total += con.execute("select count(*) from chunk_text").fetchone()[0]
+    picked = sum(len(full._candidates(n, ["licyser"])) for n in range(len(full._shard_pools)))
+    assert 0 < picked < total
+    assert full._candidates(0, ["ab"]) is None   # under 3 characters: nothing to look up
+
+
+def test_remove_full_index(modern_info, tmp_path):
+    from cpinfo_viewer.index import full_db_path, full_index_bytes, remove_full
+    db = tmp_path / "index.db"
+    build_index(modern_info, db, full=True)
+    assert full_db_path(db).exists() and full_index_bytes(db) > 0
+    before = [h.line for h in IndexDB(db, modern_info).search("licyser", mode="contains")]
+    remove_full(db)
+    assert full_index_bytes(db) == 0 and not list(tmp_path.glob("index.full.*"))
     idx = IndexDB(db, modern_info)
-    assert idx.meta()["trigram"] == "1"
-    hits = idx.search("licyser", mode="contains")
-    assert len(hits) == 1 and "\x02licyser\x03" in hits[0].snippet
+    assert not idx.full_ready()
+    assert [h.line for h in idx.search("licyser", mode="contains")] == before
+
+
+@pytest.mark.parametrize("pattern,expected", [
+    (r"Take:\s*(\d+)", ["Take:"]),
+    (r"^OS build\s+(\S+)", ["OS build"]),
+    (r"Security Management Server\s+(\S+)", ["Security Management Server"]),
+    (r"(?i)fwaccel stat", ["fwaccel stat"]),
+    (r"(?:eth|bond)\d+", []),                 # alternatives: nothing certain
+    (r"abc(def)?ghi", ["abc", "ghi"]),          # optional group skipped, both sides kept
+    (r"(?:xyz)+", ["xyz"]),                     # repeated at least once
+    (r"(?:xyz)*", []),
+    (r"ab", []),                                # too short to look up
+    (r"(?=foo)bar", ["bar"]),                   # lookahead skipped
+    (r"a.c", []),
+])
+def test_required_literals(pattern, expected):
+    import re
+    from cpinfo_viewer.index import _required_literals
+    assert _required_literals(re.compile(pattern)) == expected
 
 
 def test_structure_only_then_search(modern_info, tmp_path):
@@ -162,10 +216,91 @@ def test_parallel_shards_match_single_shard(big_info, tmp_path):
         build_search(big_info, db, workers=w)
     a, b = IndexDB(one, big_info), IndexDB(many, big_info)
     assert a.search_ready() and b.search_ready()
-    assert len(b._shards) == 3 and len(a._shards) == 1
+    assert len(b._shard_pools) == 3 and len(a._shard_pools) == 1
     for q, mode in (("synthetic-gw", "word"), ("message number 2999", "word"), ("licyser", "contains"), ("up", "contains")):
         assert a.search(q, mode, limit=5000) == b.search(q, mode, limit=5000), q
     sid = [s.id for s in a.sections() if s.name == "/var/log/messages"][0]
     assert a.lines(sid, 250_001, 20) == b.lines(sid, 250_001, 20)
     scope = [s.id for s in a.sections() if s.name in ("hostname", "/var/log/messages")]
     assert a.search("synthetic-gw", section_ids=scope, limit=5000) == b.search("synthetic-gw", section_ids=scope, limit=5000)
+
+
+def test_concurrent_reads_from_many_threads(modern_info, tmp_path):
+    # the server answers requests on a thread pool: one IndexDB is read from many threads at once (#6)
+    from concurrent.futures import ThreadPoolExecutor
+    db = tmp_path / "index.db"
+    build_index(modern_info, db)
+    ix = IndexDB(db, modern_info)
+    sids = [s.id for s in ix.sections()]
+    want = {sid: ix.lines(sid, 1, 50) for sid in sids}
+    hits = ix.search("synthetic-gw", mode="contains")
+
+    def work(k):
+        for sid in sids[k % 3::3]:
+            assert ix.lines(sid, 1, 50) == want[sid]
+        assert ix.search("synthetic-gw", mode="contains") == hits
+        return True
+
+    with ThreadPoolExecutor(16) as pool:
+        assert all(pool.map(work, range(400)))
+    ix.close()
+
+
+def test_pool_bounds_connections_and_waits(modern_info, tmp_path):
+    # many threads, few connections: never more than POOL_SIZE per file, nobody shares one, all answers right
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from cpinfo_viewer import index as index_mod
+    db = tmp_path / "index.db"
+    build_index(modern_info, db)
+    ix = IndexDB(db, modern_info)
+    ix.search_ready()
+    pool = ix._shard_pools[0][2]
+    in_use, peak, lock = set(), [0], threading.Lock()
+    real_use = pool.use
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def watched():
+        with real_use() as con:
+            with lock:
+                assert id(con) not in in_use, "a connection was handed to two threads at once"
+                in_use.add(id(con))
+                peak[0] = max(peak[0], len(in_use))
+            try:
+                yield con
+            finally:
+                with lock:
+                    in_use.discard(id(con))
+    pool.use = watched
+    sid = [s.id for s in ix.sections() if s.line_count > 3][0]
+    want = ix.lines(sid, 1, 50)
+    with ThreadPoolExecutor(32) as ex:
+        assert all(ex.map(lambda _: ix.lines(sid, 1, 50) == want, range(2000)))
+    assert 1 <= peak[0] <= index_mod.POOL_SIZE and pool._open <= index_mod.POOL_SIZE
+    ix.close()
+    assert ix.lines(sid, 1, 50) == want            # a late reader after close still works (own connection)
+    assert pool._open == 0 and not pool._idle
+
+
+def test_library_keeps_only_recent_cpinfos_open(tmp_path, modern_info, monkeypatch):
+    from cpinfo_viewer import library as library_mod
+    from cpinfo_viewer.config import Settings
+    from cpinfo_viewer.library import Library
+    from cpinfo_viewer.rules.model import Ruleset
+    monkeypatch.setattr(library_mod, "MAX_OPEN_INDEXES", 2)
+    lib = Library(Settings(data_dir=tmp_path / "d", defaults_dir=None), lambda: Ruleset())
+    import shutil
+    ids = []
+    for i in range(3):
+        src = tmp_path / f"c{i}.info"
+        shutil.copy(modern_info, src)
+        ids.append(lib.adopt(src.name, src).id)
+    for i in ids:
+        assert lib.wait(i).status == "ready"
+    first = lib.index(ids[0])
+    lib.index(ids[1]); lib.index(ids[2])
+    assert list(lib._indexes) == ids[1:]          # the least recently used one was closed
+    assert first.sections() and lib.index(ids[0]) is not first   # reopening works
+    lib.close()

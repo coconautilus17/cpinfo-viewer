@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -19,10 +20,12 @@ import logging
 from pathlib import Path
 from typing import BinaryIO, Callable, Literal
 
+from . import attached
 from .config import Settings
 from .cpview import is_cpview_name
 from .formats import FormatError, materialize
-from .index import IndexDB, build_search, build_structure
+from .index import IndexDB, build_full, build_search, build_structure, full_index_bytes, remove_full
+from . import vsx
 from .rules import facts as facts_mod
 from .rules.model import Ruleset
 
@@ -51,11 +54,17 @@ class Entry:
     kind: str = "cpinfo"             # "cpinfo" or "cpview" (a CPView history database on its own)
     cpview: list[str] = field(default_factory=list)   # CPView history DBs among the extras
     keep: bool = False               # pinned: never deleted by the retention policy
+    full_status: str = ""            # optional full index: "" (none), "building", "ready", "failed"
+    full_progress: float = 0.0
+    full_bytes: int = 0              # disk taken by the full index alone
+    attachments: list[dict] = field(default_factory=list)   # attached archives (SmartEventCollectLogs), see attached.py
     expires_at: str | None = None    # computed: when retention deletes it (None: kept, or retention off)
 
 
+MAX_OPEN_INDEXES = 8   # cpinfos kept open at once (reopening one costs a few milliseconds)
 COLUMNS = ["id", "filename", "nickname", "case_number", "note", "status", "error", "progress", "uploaded_at",
-           "size_bytes", "disk_bytes", "facts", "extras", "search_status", "search_progress", "kind", "cpview", "keep"]
+           "size_bytes", "disk_bytes", "facts", "extras", "search_status", "search_progress", "kind", "cpview", "keep",
+           "full_status", "full_progress", "full_bytes", "attachments"]
 log = logging.getLogger("cpinfo_viewer.library")
 
 
@@ -88,6 +97,7 @@ class Library:
         self.root.mkdir(parents=True, exist_ok=True)
         self.db_path = settings.data_dir / "library.db"
         self._lock = threading.RLock()
+        self._join_lock = threading.Lock()
         self._con = sqlite3.connect(self.db_path, check_same_thread=False)
         self._con.execute("pragma journal_mode=wal")
         self._con.execute(
@@ -96,18 +106,24 @@ class Library:
             " disk_bytes integer, facts text, extras text)")
         have = {r[1] for r in self._con.execute("pragma table_info(entries)")}
         for col, decl in (("search_status", "text default ''"), ("search_progress", "real default 0"),
-                          ("kind", "text default 'cpinfo'"), ("cpview", "text default '[]'"), ("keep", "integer default 0")):
+                          ("kind", "text default 'cpinfo'"), ("cpview", "text default '[]'"), ("keep", "integer default 0"),
+                          ("full_status", "text default ''"), ("full_progress", "real default 0"),
+                          ("full_bytes", "integer default 0"), ("attachments", "text default '[]'")):
             if col not in have:
                 self._con.execute(f"alter table entries add column {col} {decl}")
         self._con.commit()
-        self._indexes: dict[str, IndexDB] = {}
+        # Open cpinfos, most recently used last. Each holds connections (file handles); a container often
+        # allows only 1024 open files, so only the most recent MAX_OPEN_INDEXES stay open.
+        self._indexes: OrderedDict[str, IndexDB] = OrderedDict()
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="cpv-index") if start_jobs else None
         if self._pool:
             for e in self.list():
                 if e.status == "indexing":
                     self._pool.submit(self._index_job, e.id)
                 elif e.status == "ready" and e.kind != "cpview" and e.search_status in ("building", ""):
-                    self._pool.submit(self._search_job, e.id)
+                    self._pool.submit(self._search_job, e.id)   # builds the full index after, if asked
+                elif e.full_status == "building" and e.search_status == "ready":
+                    self._pool.submit(self._full_job, e.id)
 
     # ---------- storage ----------
     def close(self) -> None:
@@ -124,6 +140,7 @@ class Library:
         d["facts"] = json.loads(d["facts"] or "{}")
         d["extras"] = json.loads(d["extras"] or "[]")
         d["cpview"] = json.loads(d.get("cpview") or "[]")
+        d["attachments"] = json.loads(d.get("attachments") or "[]")
         d["kind"] = d.get("kind") or "cpinfo"
         d["keep"] = bool(d.get("keep"))
         e = Entry(**d)
@@ -154,6 +171,7 @@ class Library:
         d["facts"] = json.dumps(d["facts"])
         d["extras"] = json.dumps(d["extras"])
         d["cpview"] = json.dumps(d["cpview"])
+        d["attachments"] = json.dumps(d["attachments"])
         d["keep"] = int(d["keep"])
         with self._lock:
             sets = ",".join(f"{c}=excluded.{c}" for c in COLUMNS[1:])
@@ -166,7 +184,7 @@ class Library:
         d = self.entry_dir(e.id)
         if d.is_dir():
             meta = {k: getattr(e, k) for k in ("id", "filename", "nickname", "case_number", "note", "uploaded_at",
-                                               "status", "kind", "facts", "extras", "cpview", "keep")}
+                                               "status", "kind", "facts", "extras", "cpview", "keep", "attachments")}
             (d / "meta.json").write_text(json.dumps(meta, indent=2), encoding="utf-8")
 
     def entry_dir(self, entry_id: str) -> Path:
@@ -262,6 +280,49 @@ class Library:
             self._con.commit()
         shutil.rmtree(self.entry_dir(entry_id), ignore_errors=True)
 
+    def attach(self, entry_id: str, filename: str, src: Path) -> Entry:
+        """Attach a SmartEventCollectLogs archive (tgz or tar) to a cpinfo: stored under attached/smecollect-<n>/,
+        its text files appended to the cpinfo as sections under /SmartEventCollectLogs/ at the re-index started
+        here. src is moved into the entry."""
+        e = self.get(entry_id)
+        if e.status != "ready" or e.kind != "cpinfo":
+            raise NotReady("This cpinfo is still being indexed (or failed); attach once it is ready.")
+        root = self.entry_dir(entry_id) / "attached"
+        root.mkdir(exist_ok=True)
+        taken = [int(m.group(1)) for p in root.iterdir() if (m := attached.SME_DIR.match(p.name))]
+        n = max(taken, default=0) + 1
+        d = root / f"smecollect-{n}"
+        tmp = root / f".smecollect-{n}.partial"
+        shutil.rmtree(tmp, ignore_errors=True)
+        try:
+            files = attached.unpack(src, tmp / "files", self.settings.max_ratio)
+            rels = [p.relative_to(tmp / "files").as_posix() for p in files]
+            if not any(re.match(r"opt/CPrt-R[^/]*/|tmp/sme-diag/", r) for r in rels):
+                raise FormatError("This is not a SmartEventCollectLogs archive (no opt/CPrt-R*/ or tmp/sme-diag/ "
+                                  "files).")
+            shutil.move(str(src), tmp / f"original{_ext(filename)}")
+            (tmp / "meta.json").write_text(json.dumps({
+                "name": Path(filename).name, "added_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                "files": len(files), "bytes": sum(p.stat().st_size for p in files)}), encoding="utf-8")
+            tmp.rename(d)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+        self.reindex(entry_id)
+        return self.get(entry_id)
+
+    def detach(self, entry_id: str, n: int) -> Entry:
+        """Remove attachment n and re-index without it."""
+        e = self.get(entry_id)
+        if e.status == "indexing":
+            raise NotReady("This cpinfo is being indexed; try again when it is ready.")
+        d = self.entry_dir(entry_id) / "attached" / f"smecollect-{int(n)}"
+        if not d.is_dir():
+            raise KeyError(f"No attachment {n}")
+        shutil.rmtree(d)
+        self.reindex(entry_id)
+        return self.get(entry_id)
+
     def original_path(self, entry_id: str) -> Path:
         e = self.get(entry_id)
         return self.entry_dir(entry_id) / f"original{_ext(e.filename)}"
@@ -275,6 +336,8 @@ class Library:
     def index(self, entry_id: str) -> IndexDB:
         with self._lock:
             idx = self._indexes.get(entry_id)
+            if idx is not None:
+                self._indexes.move_to_end(entry_id)
             if idx is None:
                 e = self.get(entry_id)
                 if e.status != "ready":
@@ -284,6 +347,9 @@ class Library:
                 d = self.entry_dir(entry_id)
                 idx = IndexDB(d / "index.db", d / "cpinfo.info")
                 self._indexes[entry_id] = idx
+                while len(self._indexes) > MAX_OPEN_INDEXES:
+                    _old, gone = self._indexes.popitem(last=False)
+                    gone.close()      # requests still reading it finish first (their connections close after)
             return idx
 
     def total_disk_bytes(self) -> int:
@@ -299,6 +365,85 @@ class Library:
         self._save(e)
         if self._pool:
             self._pool.submit(self._index_job, entry_id)
+
+    # ---------- optional full index ----------
+    def build_full_index(self, entry_id: str) -> Entry:
+        """Ask for the full index. It is built in the background, right after the search index if that is
+        still being built."""
+        with self._lock:
+            e = self.get(entry_id)
+            if e.kind == "cpview":
+                raise NotReady("This entry is a CPView history database only; it has no text to index.")
+            if e.status != "ready" or e.search_status == "failed":
+                raise NotReady(f"This cpinfo is not ready (status: {e.status}, search: {e.search_status or 'none'}).")
+            if e.full_status in ("building", "ready"):
+                return e
+            e.full_status, e.full_progress = "building", 0.0
+            self._save(e)
+            start = e.search_status == "ready"
+        if start and self._pool:
+            self._pool.submit(self._full_job, entry_id)
+        return self.get(entry_id)
+
+    def remove_full_index(self, entry_id: str) -> Entry:
+        """Drop the full index; searches go back to the normal index at once."""
+        with self._lock:
+            e = self.get(entry_id)
+            if e.full_status == "building":
+                raise NotReady("The full index is still being built; remove it when it is done.")
+            idx = self._indexes.pop(entry_id, None)   # closes the side files before they are deleted
+            if idx:
+                idx.close()
+            d = self.entry_dir(entry_id)
+            remove_full(d / "index.db")
+            e.full_status, e.full_progress, e.full_bytes = "", 0.0, 0
+            e.disk_bytes = _dir_size(d)
+            self._save(e)
+            return e
+
+    def _set_full_progress(self, entry_id: str, p: float) -> None:
+        with self._lock:
+            self._con.execute("update entries set full_progress=? where id=?", (round(p, 3), entry_id))
+            self._con.commit()
+
+    def _full_job(self, entry_id: str) -> None:
+        d = self.entry_dir(entry_id)
+        if not d.exists():
+            return
+        last = [0.0]
+
+        def progress(done: int, total: int) -> None:
+            p = done / max(total, 1)
+            if p - last[0] >= 0.02:
+                last[0] = p
+                self._set_full_progress(entry_id, min(p, 0.99))
+
+        try:
+            build_full(d / "index.db", progress)
+            status = "ready"
+        except Exception:  # noqa: BLE001 - shown as failed on the entry; the normal index still works
+            log.exception("full index failed for %s", entry_id)
+            remove_full(d / "index.db")
+            status = "failed"
+        if not d.exists():
+            return
+        with self._lock:
+            try:
+                cur = self.get(entry_id)
+            except KeyError:
+                return
+            cur.full_status, cur.full_progress = status, 1.0 if status == "ready" else last[0]
+            cur.full_bytes = full_index_bytes(d / "index.db")
+            cur.disk_bytes = _dir_size(d)
+            self._save(cur)
+
+    def wait_full(self, entry_id: str, timeout: float = 120) -> Entry:
+        end = time.time() + timeout
+        while True:
+            e = self.get(entry_id)
+            if e.full_status != "building" or time.time() > end:
+                return e
+            time.sleep(0.05)
 
     def wait_search(self, entry_id: str, timeout: float = 120) -> Entry:
         end = time.time() + timeout
@@ -351,14 +496,29 @@ class Library:
                 result.update(status="ready", error=None, progress=1.0, kind="cpview", extras=[name], cpview=[name],
                               facts={"Type": "CPView history"}, search_status="n/a")
                 raise _Done()
-            self._set_progress(entry_id, 0.6)
-            build_structure(m.info_path, d / "index.db")
-            self._set_progress(entry_id, 0.9)
-            idx = IndexDB(d / "index.db", m.info_path)
-            try:
-                result["facts"] = facts_mod.extract(self.ruleset_provider(), idx)
-            finally:
-                idx.close()
+            m = attached.collect_vs_parts(m, d, self.settings)
+            attached.store_domains(m.domain_archives, d, self.settings.max_ratio)
+            attached.store_domains(m.vs_archives, d, self.settings.max_ratio, attached.VS_LEAN)
+            for again in (False, True):     # a second round only when a VSX box took in separate VS uploads
+                if again:
+                    (d / "cpinfo.info").unlink(missing_ok=True)
+                    shutil.rmtree(d / "extras", ignore_errors=True)
+                    shutil.rmtree(d / "embedded", ignore_errors=True)
+                    m = attached.collect_vs_parts(materialize(self.original_path(entry_id), d, self.settings), d,
+                                                  self.settings)
+                result["attachments"] = attached.apply(d, m.info_path, self.settings)
+                self._set_progress(entry_id, 0.6)
+                for p in d.glob("index*"):
+                    p.unlink()
+                build_structure(m.info_path, d / "index.db")
+                self._set_progress(entry_id, 0.9)
+                idx = IndexDB(d / "index.db", m.info_path)
+                try:
+                    result["facts"] = facts_mod.extract(self.ruleset_provider(), idx)
+                finally:
+                    idx.close()
+                if again or not self._vsx_join(entry_id, result["facts"]):
+                    break
             result["extras"] = [str(p.relative_to(d / "extras")) for p in m.extras]
             result["cpview"] = [x for x in result["extras"] if is_cpview_name(x)]
             result.update(status="ready", error=None, progress=1.0, search_status="building", search_progress=0.0,
@@ -381,6 +541,103 @@ class Library:
         if result.get("status") == "ready" and result.get("kind") != "cpview":
             self._search_job(entry_id)
 
+    # ---------- VSX: a virtual system's capture joins its box's VS0 entry ----------
+    JOIN_DAYS = 7
+
+    @staticmethod
+    def _captured(facts: dict) -> datetime | None:
+        m = re.search(r"([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d\d:\d\d:\d\d)\s+(?:\S+\s+)?(\d{4})", facts.get("Date", ""))
+        if not m:
+            return None
+        try:
+            return datetime.strptime(f"{m.group(1)} {m.group(2)} {m.group(3)} {m.group(4)}", "%b %d %H:%M:%S %Y")
+        except ValueError:
+            return None
+
+    def _same_box(self, a: dict, b: dict) -> bool:
+        """Two captures of one VSX box: same host, box and device list, taken within JOIN_DAYS of each other (a
+        capture without a readable date is not held to the window)."""
+        keys = ("Hostname", "VSX box", "VSX devices")
+        if any(not a.get(k) or a.get(k) != b.get(k) for k in keys):
+            return False
+        ta, tb = self._captured(a), self._captured(b)
+        return ta is None or tb is None or abs((ta - tb).total_seconds()) <= self.JOIN_DAYS * 86400
+
+    def _vsx_join(self, entry_id: str, facts: dict) -> bool:
+        """Called by the index job once the facts are read. A virtual system's capture moves into the VS0 entry of
+        its box (and that entry re-indexes); a VS0 takes in the standalone VS entries of its box. Returns True when
+        this entry took in parts and must be indexed again."""
+        ctx = facts.get("VSX context")
+        if ctx is None or (self.entry_dir(entry_id) / attached.DETACHED).exists():
+            return False
+        with self._join_lock:
+            me = self.get(entry_id)
+            others = [e for e in self.list() if e.id != entry_id and e.status == "ready" and e.kind == "cpinfo"
+                      and self._same_box(facts, e.facts)]
+            if ctx != "0":
+                box = next((e for e in others if e.facts.get("VSX context") == "0"), None)
+                if box is None:
+                    return False
+                if any(int(ctx) == v for v, _, _ in attached.vs_parts(self.entry_dir(box.id))):
+                    who = box.nickname or box.facts.get("Hostname", box.filename)
+                    msg = f"Not joined: {who} already has VS {ctx}."
+                    if msg not in me.note:
+                        self.update(entry_id, note=(me.note + " " + msg).strip())
+                    return False
+                self._take_part(box.id, me, facts)
+                self.reindex(box.id)
+                return False
+            taken = False
+            have = {v for v, _, _ in attached.vs_parts(self.entry_dir(entry_id))}
+            for e in others:
+                v = e.facts.get("VSX context")
+                if v in (None, "0") or int(v) in have or (self.entry_dir(e.id) / attached.DETACHED).exists():
+                    continue
+                self._take_part(entry_id, e, e.facts)
+                have.add(int(v))
+                taken = True
+            return taken
+
+    def _take_part(self, box_id: str, vs: Entry, facts: dict) -> None:
+        """Store vs's upload as a part of box_id (with its labels), give the box the case number if it has none,
+        and remove the standalone entry."""
+        meta = vsx.part_meta(self.entry_dir(vs.id) / "cpinfo.info") or {"vsid": int(facts["VSX context"])}
+        meta = {k: meta.get(k, "") for k in ("vsid", "name", "type")}
+        attached.store_vs_part(self.entry_dir(box_id), self.original_path(vs.id), {
+            **meta, "filename": vs.filename, "nickname": vs.nickname, "case_number": vs.case_number,
+            "note": vs.note, "collected": facts.get("Date", ""), "added_at": vs.uploaded_at})
+        box = self.get(box_id)
+        if not box.case_number and vs.case_number:
+            self.update(box_id, case_number=vs.case_number)
+        self.delete(vs.id)
+
+    def detach_vs(self, entry_id: str, vsid: int) -> Entry:
+        """Take part vsid out of a VSX box entry: it becomes its own entry again (with its labels) and does not
+        join back on its own; the box re-indexes without it."""
+        e = self.get(entry_id)
+        if e.status == "indexing":
+            raise NotReady("This cpinfo is being indexed; try again when it is ready.")
+        part = next(((d, meta) for v, d, meta in attached.vs_parts(self.entry_dir(entry_id)) if v == int(vsid)), None)
+        if part is None:
+            raise KeyError(f"No VS {vsid}")
+        d, meta = part
+        src = d / meta["filename"]
+        new = Entry(id=uuid.uuid4().hex, filename=meta["filename"], nickname=meta.get("nickname", ""),
+                    case_number=meta.get("case_number", ""), note=meta.get("note", ""),
+                    uploaded_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"))
+        nd = self.entry_dir(new.id)
+        nd.mkdir(parents=True)
+        (nd / attached.DETACHED).write_text(entry_id)
+        dst = nd / f"original{_ext(new.filename)}"
+        shutil.move(str(src), dst)
+        new.size_bytes = dst.stat().st_size
+        shutil.rmtree(d)
+        self._save(new)
+        if self._pool:
+            self._pool.submit(self._index_job, new.id)
+        self.reindex(entry_id)
+        return new
+
     def _search_job(self, entry_id: str) -> None:
         """Phase 2: full-text index and line offsets, built in parallel shards."""
         d = self.entry_dir(entry_id)
@@ -397,6 +654,7 @@ class Library:
         try:
             for p in d.glob("index.search*"):
                 p.unlink()
+            remove_full(d / "index.db")   # a full index of the old chunks would point at the wrong text
             build_search(d / "cpinfo.info", d / "index.db", progress)
             status = "ready"
         except Exception:  # noqa: BLE001
@@ -412,5 +670,12 @@ class Library:
             except KeyError:
                 return
             cur.search_status, cur.search_progress = status, 1.0 if status == "ready" else last[0]
+            wants_full = status == "ready" and cur.full_status in ("building", "ready")
+            if wants_full:                # asked for earlier, or rebuilt after a re-index
+                cur.full_status, cur.full_progress, cur.full_bytes = "building", 0.0, 0
+            elif cur.full_status:
+                cur.full_status, cur.full_progress, cur.full_bytes = "", 0.0, 0
             cur.disk_bytes = _dir_size(d)
             self._save(cur)
+        if wants_full:
+            self._full_job(entry_id)
