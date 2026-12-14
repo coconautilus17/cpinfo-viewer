@@ -161,7 +161,7 @@ def test_unknown_entry_404(client):
 
 
 def test_upload_not_cpinfo_fails_cleanly(client):
-    r = client.post("/api/entries", params={"filename": "x.info"}, content=b"%PDF-1.4\n" * 100)
+    r = client.post("/api/entries", params={"filename": "x.info"}, content=b"%PDF-1.4\n\x00\x01" * 100)
     eid = r.json()["id"]
     for _ in range(100):
         e = client.get(f"/api/entries/{eid}").json()
@@ -624,12 +624,23 @@ def test_attach_absolute_member_names(client, modern_gz):
     assert _hit_names(client, e["id"], "RFL_MARKER") == ["/SmartEventCollectLogs/opt/CPrt-R82/log/RFL.log"]
 
 
-def test_attach_refuses_other_archive(client, modern_gz):
+def test_attach_refuses_other_archive_when_kind_given(client, modern_gz):
     e = _upload(client, modern_gz)
-    r = client.post(f"/api/entries/{e['id']}/attachments", params={"filename": "x.tgz"},
+    r = client.post(f"/api/entries/{e['id']}/attachments", params={"filename": "x.tgz", "kind": "smecollect"},
                     content=_sme_tgz((("home/admin/notes.txt", b"hi\n"),)))
     assert r.status_code == 400
     assert "not a SmartEventCollectLogs archive" in r.json()["error"]
+
+
+def test_attach_any_log_archive(client, modern_gz):
+    e = _upload(client, modern_gz)
+    r = client.post(f"/api/entries/{e['id']}/attachments", params={"filename": "x.tgz", "host": "gw-other"},
+                    content=_sme_tgz((("home/admin/notes.txt", b"NOTES_MARKER\n"),)))
+    assert r.status_code == 201, r.text
+    e = _wait_ready(client, e["id"])
+    a = e["attachments"]
+    assert [(x["kind"], x["n"], x["host"]) for x in a] == [("generic", 1, "gw-other")]
+    assert _hit_names(client, e["id"], "NOTES_MARKER") == ["/hosts/gw-other/home/admin/notes.txt"]
 
 
 def test_detach_removes_sections(client, modern_gz):

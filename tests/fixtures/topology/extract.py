@@ -14,10 +14,11 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 from cpinfo_viewer.policy import Node, parse_c  # noqa: E402
 
-KEEP_CLASSES = {"host_ckp", "gateway_ckp", "gateway_cluster", "cluster_member", "OPSEC_application"}
+KEEP_CLASSES = {"host_ckp", "gateway_ckp", "gateway_cluster", "cluster_member", "OPSEC_application",
+                "gateway_plain", "gateway_profile"}
 KEEP_ATTRS = {"type", "ipaddr", "sic_name", "sic_error_code", "connection_state", "management", "primary_management",
               "log_server", "event_analyzer", "reporting_server", "log_indexer", "firewall", "svn_version_name",
-              "log_servers", "masters", "cluster_members", "cluster_object", "host", "AdminInfo"}
+              "log_servers", "masters", "cluster_members", "cluster_object", "host", "AdminInfo", "cp_products_installed"}
 TABLES = ("network_objects", "netobj", "opsec")
 SECTIONS = {   # short name -> section name regex (case-insensitive)
     "registry": r"/registry/HKLM_registry\.data$",
@@ -69,7 +70,7 @@ def write(node: Node, key: str, depth: int, out: list):
 
 def trim_object(o: Node) -> Node:
     keep = [(k, v) for k, v in o.attrs if k in KEEP_ATTRS]
-    keep = [(k, Node(v.name, [(kk, vv) for kk, vv in v.attrs if kk in ("ClassName", "global_level")])) if k == "AdminInfo" else (k, v)
+    keep = [(k, Node(v.name, [(kk, vv) for kk, vv in v.attrs if kk in ("ClassName", "global_level", "LastModified")])) if k == "AdminInfo" else (k, v)
             for k, v in keep]
     return Node(o.name, keep)
 

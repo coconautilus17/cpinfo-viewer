@@ -20,10 +20,10 @@ import logging
 from pathlib import Path
 from typing import BinaryIO, Callable, Literal
 
-from . import attached
+from . import attached, logsources
 from .config import Settings
 from .cpview import is_cpview_name
-from .formats import FormatError, materialize
+from .formats import FormatError, Materialized, materialize
 from .index import IndexDB, build_full, build_search, build_structure, full_index_bytes, remove_full
 from . import vsx
 from .rules import facts as facts_mod
@@ -31,7 +31,8 @@ from .rules.model import Ruleset
 
 CHUNK = 1024 * 1024
 KNOWN_EXT = (".info.tar.gz", ".cpinfo.tar.gz", ".info.tgz", ".info.gz", ".cpinfo.gz", ".tar.gz", ".tgz", ".gz",
-             ".tar", ".info", ".cpinfo")
+             ".tar", ".info", ".cpinfo", ".zip", ".log", ".elg", ".txt")
+COLLECTION_FALLBACK = ("No cpinfo file found", "does not look like a cpinfo")   # then the upload is a log collection
 
 
 @dataclass
@@ -51,7 +52,7 @@ class Entry:
     extras: list[str] = field(default_factory=list)
     search_status: str = ""          # "" (not started), "building", "ready", "failed", "n/a"
     search_progress: float = 0.0
-    kind: str = "cpinfo"             # "cpinfo" or "cpview" (a CPView history database on its own)
+    kind: str = "cpinfo"             # "cpinfo", "cpview" (a CPView history database on its own) or "collection" (logs, no cpinfo)
     cpview: list[str] = field(default_factory=list)   # CPView history DBs among the extras
     keep: bool = False               # pinned: never deleted by the retention policy
     full_status: str = ""            # optional full index: "" (none), "building", "ready", "failed"
@@ -280,34 +281,17 @@ class Library:
             self._con.commit()
         shutil.rmtree(self.entry_dir(entry_id), ignore_errors=True)
 
-    def attach(self, entry_id: str, filename: str, src: Path) -> Entry:
-        """Attach a SmartEventCollectLogs archive (tgz or tar) to a cpinfo: stored under attached/smecollect-<n>/,
-        its text files appended to the cpinfo as sections under /SmartEventCollectLogs/ at the re-index started
-        here. src is moved into the entry."""
+    def attach(self, entry_id: str, filename: str, src: Path, kind: str | None = None, host: str = "") -> Entry:
+        """Add a log collection to an entry (a cpinfo or a collection): SmartEventCollectLogs, Management API data,
+        Deployment Agent logs, cpm_doctor, Shared Objects debug, CloudGuard Controller logs, or any tar / zip / gz /
+        text file. Stored under attached/src-<n>/; its text files are appended as sections (by host, deduplicated)
+        at the re-index started here. kind forces a kind (and refuses an archive that is not one); host overrides
+        the detected host. src is moved into the entry."""
         e = self.get(entry_id)
-        if e.status != "ready" or e.kind != "cpinfo":
-            raise NotReady("This cpinfo is still being indexed (or failed); attach once it is ready.")
-        root = self.entry_dir(entry_id) / "attached"
-        root.mkdir(exist_ok=True)
-        taken = [int(m.group(1)) for p in root.iterdir() if (m := attached.SME_DIR.match(p.name))]
-        n = max(taken, default=0) + 1
-        d = root / f"smecollect-{n}"
-        tmp = root / f".smecollect-{n}.partial"
-        shutil.rmtree(tmp, ignore_errors=True)
-        try:
-            files = attached.unpack(src, tmp / "files", self.settings.max_ratio)
-            rels = [p.relative_to(tmp / "files").as_posix() for p in files]
-            if not any(re.match(r"opt/CPrt-R[^/]*/|tmp/sme-diag/", r) for r in rels):
-                raise FormatError("This is not a SmartEventCollectLogs archive (no opt/CPrt-R*/ or tmp/sme-diag/ "
-                                  "files).")
-            shutil.move(str(src), tmp / f"original{_ext(filename)}")
-            (tmp / "meta.json").write_text(json.dumps({
-                "name": Path(filename).name, "added_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                "files": len(files), "bytes": sum(p.stat().st_size for p in files)}), encoding="utf-8")
-            tmp.rename(d)
-        except BaseException:
-            shutil.rmtree(tmp, ignore_errors=True)
-            raise
+        if e.status != "ready" or e.kind not in ("cpinfo", "collection"):
+            raise NotReady("This entry is still being indexed (or failed); add logs once it is ready.")
+        d = self.entry_dir(entry_id)
+        logsources.store(d, logsources.next_n(d), filename, src, self.settings, kind_id=kind or None, host=host)
         self.reindex(entry_id)
         return self.get(entry_id)
 
@@ -315,9 +299,11 @@ class Library:
         """Remove attachment n and re-index without it."""
         e = self.get(entry_id)
         if e.status == "indexing":
-            raise NotReady("This cpinfo is being indexed; try again when it is ready.")
-        d = self.entry_dir(entry_id) / "attached" / f"smecollect-{int(n)}"
-        if not d.is_dir():
+            raise NotReady("This entry is being indexed; try again when it is ready.")
+        if int(n) == 0:
+            raise ValueError("Source 0 is this entry's own upload; delete the entry instead.")
+        d = next((p for k, p, _ in logsources.sources(self.entry_dir(entry_id)) if k == int(n)), None)
+        if d is None:
             raise KeyError(f"No attachment {n}")
         shutil.rmtree(d)
         self.reindex(entry_id)
@@ -473,6 +459,16 @@ class Library:
             self._con.execute("update entries set progress=? where id=?", (round(p, 3), entry_id))
             self._con.commit()
 
+    def _as_collection(self, entry_id: str, d: Path) -> Materialized:
+        """An upload with no cpinfo in it: a log collection. The upload is source 0 (unpacked once, the entry's own
+        original kept as is), and cpinfo.info starts as a short Sources header that the sources are appended to."""
+        if not (d / "attached" / "src-0").is_dir():
+            logsources.store(d, 0, self.get(entry_id).filename, self.original_path(entry_id), self.settings,
+                             keep_original=False)
+        info = d / "cpinfo.info"
+        logsources.synthetic_header(info, logsources.sources(d))
+        return Materialized(info, kind="collection")
+
     def _index_job(self, entry_id: str) -> None:
         """Phase 1: unpack, find sections, read facts. The cpinfo is browsable when this ends."""
         try:
@@ -488,7 +484,12 @@ class Library:
                 p.unlink(missing_ok=True)
             shutil.rmtree(d / "extras", ignore_errors=True)
             shutil.rmtree(d / "embedded", ignore_errors=True)
-            m = materialize(self.original_path(entry_id), d, self.settings)
+            try:
+                m = materialize(self.original_path(entry_id), d, self.settings)
+            except FormatError as ex:
+                if not any(s in str(ex) for s in COLLECTION_FALLBACK):
+                    raise
+                m = self._as_collection(entry_id, d)
             if m.kind == "cpview":
                 name = self.get(entry_id).filename
                 (d / "extras").mkdir(exist_ok=True)
@@ -496,9 +497,11 @@ class Library:
                 result.update(status="ready", error=None, progress=1.0, kind="cpview", extras=[name], cpview=[name],
                               facts={"Type": "CPView history"}, search_status="n/a")
                 raise _Done()
-            m = attached.collect_vs_parts(m, d, self.settings)
-            attached.store_domains(m.domain_archives, d, self.settings.max_ratio)
-            attached.store_domains(m.vs_archives, d, self.settings.max_ratio, attached.VS_LEAN)
+            collection = m.kind == "collection"
+            if not collection:
+                m = attached.collect_vs_parts(m, d, self.settings)
+                attached.store_domains(m.domain_archives, d, self.settings.max_ratio)
+                attached.store_domains(m.vs_archives, d, self.settings.max_ratio, attached.VS_LEAN)
             for again in (False, True):     # a second round only when a VSX box took in separate VS uploads
                 if again:
                     (d / "cpinfo.info").unlink(missing_ok=True)
@@ -506,7 +509,8 @@ class Library:
                     shutil.rmtree(d / "embedded", ignore_errors=True)
                     m = attached.collect_vs_parts(materialize(self.original_path(entry_id), d, self.settings), d,
                                                   self.settings)
-                result["attachments"] = attached.apply(d, m.info_path, self.settings)
+                host = "" if collection else self.get(entry_id).facts.get("Hostname", "")   # from the last index
+                result["attachments"] = attached.apply(d, m.info_path, self.settings, host)
                 self._set_progress(entry_id, 0.6)
                 for p in d.glob("index*"):
                     p.unlink()
@@ -514,15 +518,16 @@ class Library:
                 self._set_progress(entry_id, 0.9)
                 idx = IndexDB(d / "index.db", m.info_path)
                 try:
-                    result["facts"] = facts_mod.extract(self.ruleset_provider(), idx)
+                    result["facts"] = logsources.merge_facts(logsources.sources(d),
+                                                             facts_mod.extract(self.ruleset_provider(), idx), collection)
                 finally:
                     idx.close()
-                if again or not self._vsx_join(entry_id, result["facts"]):
+                if again or collection or not self._vsx_join(entry_id, result["facts"]):
                     break
             result["extras"] = [str(p.relative_to(d / "extras")) for p in m.extras]
             result["cpview"] = [x for x in result["extras"] if is_cpview_name(x)]
             result.update(status="ready", error=None, progress=1.0, search_status="building", search_progress=0.0,
-                          kind="cpinfo")
+                          kind="collection" if collection else "cpinfo")
         except _Done:
             pass
         except Exception as ex:  # noqa: BLE001 - any failure is shown to the user on the entry

@@ -42,15 +42,18 @@ def checks(m, n=None):
 def test_error_code():
     m, _ = run(MGMT, "management", this="sandbox-lab-gaia")
     f = checks(m["lab-gw"], 1)
-    assert len(f) == 1 and f[0]["level"] == "error" and "48" in f[0]["text"] and f[0]["source"] == "/x/objects.C"
+    # a code alone is the last SIC operation's result, often stale: a warning (evidence tests: test_topology_sic_evidence)
+    assert len(f) == 1 and f[0]["level"] == "warn" and "48" in f[0]["text"] and f[0]["source"] == "/x/objects.C"
     d, _ = run(DOM, "domain", registry=False, mds_ca="lab-mds..2ysg3a")
-    assert checks(d["Domain_A_LogServer"], 1)[0]["level"] == "error"
+    assert checks(d["Domain_A_LogServer"], 1)[0]["level"] == "warn"
 
 
 def test_uninitialized_is_note():
     m, _ = run(MGMT, "management", this="sandbox-lab-gaia")
-    f = m["lab-secondary-mgmt"].findings
+    f = m["lab-logserver2"].findings
     assert len(f) == 1 and f[0]["level"] == "note" and f[0]["check"] == 2 and f[0]["text"] == "SIC not set up"
+    f = m["lab-secondary-mgmt"].findings              # a secondary management without SIC breaks HA: a warning
+    assert len(f) == 1 and f[0]["level"] == "warn" and f[0]["check"] == 2
     assert not m["lab-cluster"].findings                     # a cluster object has no SIC of its own
 
 
@@ -133,4 +136,4 @@ def test_cluster_state_mismatch():
 def test_clean_topo_has_no_errors():
     m, _ = run(MGMT, "management", this="sandbox-lab-gaia", ica=True)
     errors = [(mid, f["check"]) for mid, mm in m.items() for f in mm.findings if f["level"] == "error"]
-    assert errors == [("lab-gw", 1)]
+    assert errors == []

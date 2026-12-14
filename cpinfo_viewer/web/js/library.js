@@ -14,8 +14,12 @@ export function destroy() {
 }
 
 const NO_CASE = '(no case number)';
-const SME_ABOUT = 'Add the output of SmartEventCollectLogs (AllSmartEvent.out.tgz) to this cpinfo: its logs become searchable '
-  + 'next to the cpinfo\'s own, under /SmartEventCollectLogs/. Run it once per machine; on an MDS it already covers every domain.';
+const LOGS_ABOUT = 'Add a log collection to this entry: SmartEventCollectLogs, api status -s, the CPUSE Deployment Agent logs, '
+  + 'cpm_doctor, sho_debug, the CloudGuard Controller logs, or any tar, zip, gz or text file. Its text files become searchable next '
+  + 'to the entry\'s own; files it already has are not added twice.';
+const LOGS_ACCEPT = '.tgz,.tar,.gz,.zip,.log,.elg,.txt';
+// Every attached log source except VS captures, which are parts of a VSX box
+const logSources = (e) => (e.attachments || []).filter((a) => a.kind !== 'vs');
 
 // ---------- shared data ----------
 function model(e) {
@@ -31,7 +35,8 @@ function model(e) {
     keep: !!e.keep, expires: expiryText(e),
     full: e.full_status || '', fullText: fullText(e),
     canFull: e.status === 'ready' && e.kind !== 'cpview' && e.search_status !== 'failed',
-    sme: (e.attachments || []).filter((a) => a.kind === 'smecollect'),
+    sources: logSources(e),
+    collection: e.kind === 'collection',
     vs: (e.attachments || []).filter((a) => a.kind === 'vs'),
     vsCtx: f['VSX context'] || '',
     canAttach: e.status === 'ready' && e.kind !== 'cpview',
@@ -111,7 +116,7 @@ export function render(root, ctx) {
   // ---------- upload (one set of controls, placed by each layout) ----------
   const nick = h('input', { class: 'field', placeholder: 'Nickname', 'aria-label': 'Nickname' });
   const caseNo = h('input', { class: 'field', placeholder: 'Case #', 'aria-label': 'Case number' });
-  const fileInput = h('input', { type: 'file', class: 'hidden', accept: '.info,.cpinfo,.gz,.tgz,.tar', multiple: true });
+  const fileInput = h('input', { type: 'file', class: 'hidden', accept: '.info,.cpinfo,.gz,.tgz,.tar,.zip,.log,.elg,.txt', multiple: true });
   const progress = h('div', { class: 'row hidden lib-progress' });
   const choose = h('button', { class: 'btn primary', type: 'button', onclick: () => fileInput.click() }, 'Choose file');
   fileInput.onchange = () => { uploadFiles([...fileInput.files]); fileInput.value = ''; };
@@ -127,8 +132,8 @@ export function render(root, ctx) {
     d.onkeydown = (e) => { if ((e.key === 'Enter' || e.key === ' ') && e.target === d) { e.preventDefault(); fileInput.click(); } };
     return d;
   };
-  const dropText = () => [h('b', {}, 'Drop a cpinfo here'), ' or click to choose a file ',
-    h('span', { class: 'mono muted', style: { fontSize: '12px' } }, '.info .cpinfo .info.gz .info.tar.gz'),
+  const dropText = () => [h('b', {}, 'Drop a cpinfo or a log collection here'), ' or click to choose a file ',
+    h('span', { class: 'mono muted', style: { fontSize: '12px' } }, '.info .cpinfo .info.gz .info.tar.gz .tgz .zip'),
     h('div', { class: 'muted', style: { fontSize: '13px', marginTop: '3px' } }, "Files copied into the server's inbox/ folder are imported automatically.")];
 
   async function uploadFiles(files) {
@@ -170,15 +175,15 @@ export function render(root, ctx) {
     m.canFull && m.full === 'ready' ? h('button', { class: 'btn small', type: 'button',
       title: `Remove the full index and free ${fmtBytes(m.e.full_bytes)}. Search keeps working with the normal index.`,
       onclick: stop(() => removeFull(m.e)) }, 'Remove full index') : null,
-    m.canAttach ? h('button', { class: 'btn small', type: 'button', title: SME_ABOUT, onclick: stop(() => attachSme(m)) }, 'Attach SmartEvent logs') : null,
+    m.canAttach ? h('button', { class: 'btn small', type: 'button', title: LOGS_ABOUT, onclick: stop(() => attachLogs(m)) }, 'Add logs') : null,
     h('button', { class: 'btn small', type: 'button', onclick: stop(() => remove(m.e)) }, 'Delete'),
   ].filter(Boolean);
-  const attachSme = (m) => {
-    const pick = h('input', { type: 'file', accept: '.tgz,.tar,.gz' });
+  const attachLogs = (m) => {
+    const pick = h('input', { type: 'file', accept: LOGS_ACCEPT });
     pick.onchange = async () => {
       const f = pick.files[0];
       if (!f) return;
-      toast(`Attaching ${f.name}; the cpinfo re-indexes.`);
+      toast(`Adding ${f.name}; the entry re-indexes.`);
       try { await api.attach(m.id, f); } catch (err) { toast(err.message); }
       refresh();
     };
@@ -189,7 +194,9 @@ export function render(root, ctx) {
   const statusEl = (m) => h('span', { class: 'lib-status' }, h('span', { class: 'status ' + m.statusClass, title: m.error }, m.status),
     m.expires ? h('span', { class: 'lib-expiry' + (m.keep ? ' kept' : '') }, m.expires) : null,
     m.fullText ? h('span', { class: 'lib-full' + (m.full === 'failed' ? ' failed' : ''), title: FULL_ABOUT }, m.fullText) : null,
-    m.sme.length ? h('span', { class: 'chip lib-sme', title: 'SmartEventCollectLogs attached: ' + m.sme.map((a) => a.name).join(', ') }, 'SmartEvent logs') : null,
+    m.collection ? h('span', { class: 'chip lib-sme', title: 'Logs without a cpinfo: ' + m.sources.map((a) => `${a.title || a.kind} ${a.name}`).join(', ') }, 'Logs only') : null,
+    !m.collection && m.sources.length ? h('span', { class: 'chip lib-sme', title: 'Logs added: ' + m.sources.map((a) => `${a.title || a.kind} ${a.name}`).join(', ') },
+      `+${m.sources.length} log source${m.sources.length === 1 ? '' : 's'}`) : null,
     vsxChip(m));
   const errorEl = (m) => (m.error ? h('div', { class: 'muted lib-error' }, m.error) : null);
   const facts = (m) => [['Case #', m.caseNo], ['Host', m.host], ['Type', m.type], ['Version', m.version], ['Collected', m.collected],

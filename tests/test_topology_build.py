@@ -31,7 +31,9 @@ def test_management_map():
     d = build(src("sandbox-lab-gaia_topo_20261207_1050", "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"), "sandbox-lab-gaia")
     assert d["available"] is True and d["kind"] == "management" and d["this"] == "sandbox-lab-gaia"
     assert {"lab-cluster", "lab-gw", "lab-gw2", "lab-logserver", "Tufin_SecureTrack"} <= ids(d)
-    assert d["findings_count"]["error"] == 1
+    assert d["findings_count"]["error"] == 0      # lab-gw's code 48 alone is only a warning (no dated evidence here)
+    gw = next(n for n in d["nodes"] if n["id"] == "lab-gw")
+    assert [(f["level"], f["check"]) for f in gw["findings"]] == [("warn", 1)]
     assert "/opt/CPsuite-R82/fw1/conf/objects_5_0.C" in d["sources"]
     assert {"from": "lab-cluster", "to": "lab-logserver", "kind": "logs",
             "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"} in d["edges"]
@@ -109,7 +111,7 @@ def test_no_ica_records_means_no_ica_check():
     s = src("sandbox-lab-gaia_topo_20261207_1050", "/opt/CPsuite-R82/fw1/conf/objects_5_0.C")
     s._memo[PATHS["icarecords"]] = "123 4 -rw------- 1 root 10 Dec  7 10:00 some_other_file\n"
     d = build(s, "sandbox-lab-gaia")
-    assert d["findings_count"]["error"] == 1           # only lab-gw's error 48, no "no certificate" alarms
+    assert d["findings_count"]["error"] == 0           # no "no certificate" alarms (lab-gw's code 48 is a warning)
 
 
 def test_ica_check_only_on_the_primary_management():

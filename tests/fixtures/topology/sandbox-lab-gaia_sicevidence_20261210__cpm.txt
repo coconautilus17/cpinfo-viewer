@@ -1,0 +1,12 @@
+07/12/26 00:15:01,226  INFO cdm.utils.SupportFwmHandler [Thread-338]: XML reply: <transaction>
+<sender>lab-gw</sender>
+06/12/26 00:15:01,169  INFO cdm.utils.SupportFwmHandler [Thread-271]: XML reply: <transaction>
+<sender>lab-gw</sender>
+05/12/26 00:15:01,271  INFO cdm.utils.SupportFwmHandler [Thread-189]: XML reply: <transaction>
+<sender>lab-gw</sender>
+04/12/26 00:15:01,392  INFO cdm.utils.SupportFwmHandler [Thread-105]: XML reply: <transaction>
+<sender>lab-gw</sender>
+04/12/26 00:15:02,694  INFO cdm.utils.SupportFwmHandler [Thread-106]: XML reply: <transaction>
+<sender>lab-gw</sender>
+26/11/26 23:09:19,743  INFO internal.triggers.SmcUpdateTrigger [qtp1426048659-209]: connectionState was changed to COMMUNICATING for object [1c30d58e-08c6-074b-a4d5-b3bb3737ce78] 'sandbox-lab-gaia', should create init server task
+10/12/26 16:12:21,109  INFO internal.triggers.SmcUpdateTrigger [qtp-1047043553-979]: connectionState was changed to COMMUNICATING for object [959dc36e-3f6d-4af5-8665-1f0d94c9598f] 'lab-secondary-mgmt', should create init server task

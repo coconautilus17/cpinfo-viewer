@@ -84,8 +84,33 @@ def test_corrupt_upload_marks_failed(lib, modern_gz, modern_info):
 
 
 def test_not_cpinfo_marks_failed(lib):
-    e = lib.wait(lib.add_upload("x.info", io.BytesIO(b"%PDF-1.4\n" * 50)).id, 30)
+    e = lib.wait(lib.add_upload("x.info", io.BytesIO(b"%PDF-1.4\n\x00\x01" * 50)).id, 30)   # binary: no logs either
     assert e.status == "failed" and "cpinfo" in e.error.lower()
+
+
+def test_log_collection_without_cpinfo_is_a_collection_entry(lib, tmp_path):
+    from tests.fixtures import archives as A
+    p = A.da_logs(tmp_path)
+    with open(p, "rb") as f:
+        e = lib.wait(lib.add_upload(p.name, f).id, 30)
+    assert e.status == "ready", e.error
+    assert e.kind == "collection" and e.facts["Type"] == "CPUSE Deployment Agent logs (Gateway)"
+    assert e.facts["Hostname"] == "gw-test-1" and e.facts["Jumbo take"] == "99"
+    names = [s.name for s in lib.index(e.id).sections()]
+    assert "/opt/CPInstLog/DeploymentAgent.log" in names           # source 0's host is the entry's: real paths
+    assert [(a["kind"], a["n"]) for a in e.attachments] == [("da_logs", 0)]
+    with pytest.raises(ValueError):
+        lib.detach(e.id, 0)
+    # more logs added to it; a second host goes under /hosts/<host>/
+    q = A.api_data(tmp_path, host="mgmt-test-1")
+    lib.attach(e.id, q.name, q)
+    e = lib.wait(e.id, 30)
+    assert [(a["kind"], a["n"]) for a in e.attachments] == [("da_logs", 0), ("api_data", 1)]
+    assert "/hosts/mgmt-test-1/opt/CPsuite-R82/fw1/log/fwm.elg" in [s.name for s in lib.index(e.id).sections()]
+    assert e.facts["Sources"] == "2: da_logs, api_data"
+    lib.detach(e.id, 1)
+    e = lib.wait(e.id, 30)
+    assert [a["n"] for a in e.attachments] == [0]
 
 
 def test_upload_too_large_rejected(tmp_path, modern_info):

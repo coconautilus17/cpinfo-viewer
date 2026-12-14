@@ -136,8 +136,9 @@ on their own.
   (members inside the cluster box, with their cphaprob state on a gateway), other objects with SIC (OPSEC
   applications such as Tufin) on the right; plain hosts are left out. Lines: solid = gets policy from, dashed =
   sends logs to, dotted = sends alerts to, faint dashed = backup logs, thin = managed by; the legend hides a kind.
-  A red or amber dot marks a SIC problem: an error code, a state other than communicating, a SIC name from another
-  CA, or the three SIC names (certificate as seen in SIC sessions, registry `MySICname`, the object) not matching. Click a machine for its
+  A red or amber dot marks a SIC problem: a SIC failure in the policy install log, an error code or a state
+  other than communicating that no later log line contradicts (both are written only at SIC setup, so they go
+  stale), a SIC name from another CA, or the three SIC names (certificate as seen in SIC sessions, registry `MySICname`, the object) not matching. Click a machine for its
   SIC names side by side, each finding and the file it came from. Each cpinfo draws its own map: a management, a
   gateway, a dedicated log server (every gateway and cluster that sends it logs, marked main or
   backup log server, and the management that manages it, from its installed database), an MDS, secondary MDS or MLM (the domain servers or domain log servers it hosts, their domains, the primary MDS, global objects) or one domain. API:
@@ -166,8 +167,12 @@ on their own.
   (VS0), and each domain or VS (navigator, search and topology follow). A full VS cpinfo taken by hand
   (`vsenv <id>`, then `cpinfo`) and uploaded on its own joins its box's VS0 entry (same host, box and device list,
   within 7 days); **Detach** makes it its own entry again.
-- **SmartEvent logs**: attach a `SmartEventCollectLogs` archive (`AllSmartEvent.out.tgz`) to a cpinfo; its files
-  become searchable sections under `/SmartEventCollectLogs/`. On an MDS one run covers every domain.
+- **Log collections**: **Add logs** to a cpinfo, or upload one on its own (a **Logs only** entry): SmartEventCollectLogs
+  (under `/SmartEventCollectLogs/`), `api status -s`, the CPUSE Deployment Agent logs, `cpm_doctor`, `sho_debug.sh`,
+  the CloudGuard Controller logs, or any tar, zip, gz or text file. Files of the entry's own machine keep their real
+  paths, another machine's go under `/hosts/<host>/`. A file the entry already has (the same bytes, or a log that is
+  a run of lines of a longer copy) is not added twice; a `Source <n>` section lists what each collection added and
+  left out.
 
 ### CPView history
 

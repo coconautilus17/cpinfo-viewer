@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from . import evidence as E
 from .model import Link, Machine, dn_org
 
 NO_SIC_ROLES = {"cluster", "other", "mds", "secondary_mds", "mlm", "mds_server", "domain_server", "domain_log_server",
@@ -24,6 +25,7 @@ class SicContext:
     own_ca: str | None
     mds_ca: str | None
     sources: dict[str, str] = field(default_factory=dict)
+    events: list = field(default_factory=list)   # evidence.Event from the logs next to the objects file
 
 
 def same_dn(a: str | None, b: str | None) -> bool:
@@ -31,8 +33,53 @@ def same_dn(a: str | None, b: str | None) -> bool:
     return bool(a) and bool(b) and norm(a) == norm(b)
 
 
+COPY = " (from this log server's copy of the management database)"
+
+
 def _add(m: Machine, check: int, level: str, text: str, source: str):
     m.findings.append({"level": level, "check": check, "text": text, "source": source})
+
+
+def _object_checks(m: Machine, ctx: SicContext) -> bool:
+    """Checks 1-3, on the SIC fields of the object. sic_error_code and connection_state are written only when SIC is
+    set up or reset, so they are judged against dated log evidence (evidence.latest). Returns False when the
+    machine has no SIC to check further."""
+    name, state, code = m.sic.get("name", ""), m.sic.get("state", ""), m.sic.get("error_code", "")
+    tail = COPY if ctx.kind == "log_server" else ""
+    ev = E.latest(ctx.events, m.id, E.last_modified(m.sic.get("last_modified")))
+    if state or code:
+        m.sic["state_source"] = "object"
+    if ev:
+        m.sic["evidence"] = {"kind": ev.kind, "text": E.describe(ev), "source": ev.source}
+    failing = ev is not None and ev.kind == "fail"
+    if failing:                                                                       # 1
+        _add(m, 1, "error", f"SIC failing: {E.describe(ev)}" + (f" (object error code {code})" if code and code != "0" else "") + tail, ev.source)
+    elif code and code != "0":
+        if ev:
+            _add(m, 1, "note", f"Stale SIC error code {code} on the object: SIC worked after it was recorded "
+                 f"({E.describe(ev)})" + tail, ev.source)
+        else:
+            _add(m, 1, "warn", f"SIC error code {code} recorded on the object (its last SIC operation; no later log "
+                 "evidence either way)" + tail, m.source)
+    if state == "uninitialized" and not name:                                         # 2
+        if m.third_party:
+            return False
+        if "secondary_management" in m.roles:
+            _add(m, 2, "warn", "SIC not set up: management high availability needs SIC with the secondary" + tail, m.source)
+        else:
+            _add(m, 2, "note", "SIC not set up" + tail, m.source)
+        return False
+    if state and state != "communicating":
+        if ev and not failing:
+            _add(m, 2, "note", f"Connection state on the object is {state}, but SIC worked after it was recorded "
+                 f"({E.describe(ev)})" + tail, ev.source)
+        else:
+            _add(m, 2, "warn", f"Connection state is {state}, not communicating" + tail, m.source)
+    if not name:                                                                      # 3
+        if not m.third_party:
+            _add(m, 3, "error", "No SIC name on the object" + tail, m.source)
+        return False
+    return True
 
 
 def check(machines: list[Machine], links: list[Link], ctx: SicContext) -> list[Machine]:
@@ -40,17 +87,11 @@ def check(machines: list[Machine], links: list[Link], ctx: SicContext) -> list[M
     for m in machines:
         if m.missing or m.roles[0] in NO_SIC_ROLES:
             continue
-        name, state, code = m.sic.get("name", ""), m.sic.get("state", ""), m.sic.get("error_code", "")
-        if code and code != "0":                                                      # 1
-            _add(m, 1, "error", f"SIC error code {code}", m.source)
-        if state == "uninitialized" and not name:                                     # 2
-            _add(m, 2, "note", "SIC not set up", m.source)
+        if m.cls.endswith("_profile"):      # SmartLSM profiles: templates for gateways, never a machine with SIC
             continue
-        if state and state != "communicating":
-            _add(m, 2, "warn", f"Connection state is {state}, not communicating", m.source)
-        if not name:                                                                  # 3
-            _add(m, 3, "error", "No SIC name on the object", m.source)
+        if not _object_checks(m, ctx):
             continue
+        name, state = m.sic.get("name", ""), m.sic.get("state", "")
         org = dn_org(name)                                                            # 4
         if ctx.own_ca and not m.is_global and org not in {ctx.own_ca, ctx.mds_ca}:   # Global objects: MDS CA
             _add(m, 4, "error", f"SIC name {name} is not from this management's CA (O={ctx.own_ca})", m.source)

@@ -97,7 +97,8 @@ def test_apply_domains_and_sme_prefix(tmp_path):
     names = set(_sections(info))
     assert {"/opt/CPmds-R82/customers/D1/CPshrd-R82/log/cpd.elg", "/SmartEventCollectLogs/opt/CPrt-R82/log/RFL.log",
             "/SmartEventCollectLogs/2/opt/CPrt-R82/log/RFL.log", "Domain files collected by cpinfo_collect.sh",
-            "SmartEventCollectLogs AllSmartEvent1.out.tgz", "SmartEventCollectLogs AllSmartEvent2.out.tgz"} <= names
+            "Source 1: SmartEventCollectLogs AllSmartEvent1.out.tgz (host unknown)",
+            "Source 2: SmartEventCollectLogs AllSmartEvent2.out.tgz (host unknown)"} <= names
     assert [(a["kind"], a["n"], a["name"]) for a in got] == [("smecollect", 1, "AllSmartEvent1.out.tgz"),
                                                             ("smecollect", 2, "AllSmartEvent2.out.tgz")]
 

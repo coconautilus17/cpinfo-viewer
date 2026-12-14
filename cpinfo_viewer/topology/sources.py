@@ -59,7 +59,7 @@ def _body(text: str) -> list[str]:
     return lines[i:]
 
 
-SME_ROOT = "/SmartEventCollectLogs/"     # attached SmartEvent files: never part of a map
+SME_ROOT = ("/SmartEventCollectLogs/", "/hosts/", "/sources/")   # attached log sources: never part of a map
 CUSTOMER = re.compile(r"/customers/([^/]+)/")
 
 

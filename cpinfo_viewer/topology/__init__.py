@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import asdict
 
+from . import evidence as E
 from . import sources as S
 from . import vsxmap
 from .model import ROLE_TITLE, Link, Machine, dn_org, from_objects
@@ -107,6 +108,16 @@ def _mds_machines(src: S.Sources, hostname: str | None, mds_dn: str | None, used
     return machines, links
 
 
+def _evidence_logs(src: S.Sources, objects_path: str | None) -> list[str]:
+    """install_policy.elg and cpm.elg(.N) of the same product folder as the objects file (a domain's own logs on an
+    MDS), the SIC evidence for checks 1-2."""
+    m = re.match(r"(.*/fw1/)", objects_path or "")
+    if not m:
+        return []
+    base = re.escape(m.group(1))
+    return src.find_all(base + r"log/install_policy\.elg$") + src.find_all(base + r"log/cpm\.elg(\.\d+)?$")
+
+
 def build(src: S.Sources, hostname: str | None = None, domain: str | None = None,
           slots: dict | None = None) -> dict | None:
     """The map of one cpinfo, or of one domain inside an MDS cpinfo (src scoped with sources.scope). slots: VSX
@@ -207,7 +218,13 @@ def build(src: S.Sources, hostname: str | None = None, domain: str | None = None
         session = [r["dn"] for r in S.session_cache(src.text(lp)) if r["owner"] == owner] or None
         if session:
             used.append(lp)
-    ctx = SicContext(kind=kind, this=this, registry=registry, session=session, cluster_state=cluster_state,
+    evs = []
+    for lp_ in _evidence_logs(src, objects_path):
+        found_evs = list(E.events(src.text(lp_), lp_))
+        evs += found_evs
+        if found_evs:
+            used.append(lp_)
+    ctx = SicContext(kind=kind, this=this, registry=registry, session=session, cluster_state=cluster_state, events=evs,
                      own_ca=dn_org(primary.sic.get("name")) if primary else None,
                      mds_ca=dn_org(mds_dn) if kind in ("mds", "domain") else None,
                      sources={"registry": reg_path or "", "session": src.find(S.LISTING) or "",

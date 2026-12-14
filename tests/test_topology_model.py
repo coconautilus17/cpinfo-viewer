@@ -27,7 +27,7 @@ def test_management_roles():
     assert m["Tufin_SecureTrack"].tier == "other" and "tufin-securetrack" in m["Tufin_SecureTrack"].label
     assert m["Tufin_SecureTrack"].ip == "192.168.138.70"
     assert m["lab-gw"].sic == {"name": "CN=lab-gw,O=sandbox-lab-gaia..9woj3u", "state": "communicating",
-                               "error_code": "48"}
+                               "error_code": "48", "last_modified": ""}
     assert m["lab-gw"].ip == "192.168.138.30" and m["lab-cluster"].version == "R82"
     assert "plain-host-should-be-ignored" not in m and "CP_RESERVED_MS" not in m
 

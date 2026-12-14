@@ -11,6 +11,7 @@ import tarfile
 import zlib
 from pathlib import Path
 
+from . import logsources
 from .formats import CHUNK, RATIO_FLOOR, FormatError, _safe_member_path
 
 FILE_MARK = b"-" * 66          # the parser's embedded-file marker
@@ -250,35 +251,18 @@ def append_vs_parts(entry_dir: Path, info: Path, settings) -> list[dict]:
     return records
 
 
-def apply(entry_dir: Path, info: Path, settings=None) -> list[dict]:
+def apply(entry_dir: Path, info: Path, settings=None, main_host: str = "") -> list[dict]:
     """Append everything stored under <entry>/attached/ to the cpinfo text: VSX parts first (they need settings,
-    for the upload limits), then domain files and SmartEvent archives. Domain files keep their absolute path;
-    SmartEventCollectLogs files go under /SmartEventCollectLogs/ (/SmartEventCollectLogs/<n>/ from the second
-    attachment on), so they never mix with the cpinfo's own files of the same path. Returns the attachments' records
-    (kind, n, name, added_at, files, bytes)."""
+    for the upload limits), then domain files, then the log sources (logsources.apply: SmartEventCollectLogs under
+    /SmartEventCollectLogs[/<n>]/, other collections by host, deduplicated). Returns the attachments' records
+    (kind, n, name, added_at, files, bytes, ...)."""
     root = entry_dir / "attached"
     parts = append_vs_lean(entry_dir, info)
     parts += append_vs_parts(entry_dir, info, settings) if settings is not None else []
     doms = root / DOMAINS
     if doms.is_dir():
         append_sections(info, DOMAINS_TITLE, [("/" + p.relative_to(doms).as_posix(), p) for p in _files(doms)])
-    found = []
-    for d in (root.iterdir() if root.is_dir() else []):
-        m = SME_DIR.match(d.name)
-        if m and d.is_dir():
-            found.append((int(m.group(1)), d))
-    records = []
-    for n, d in sorted(found):
-        meta = json.loads((d / "meta.json").read_text()) if (d / "meta.json").exists() else {}
-        files_root = d / "files"
-        prefix = SME_ROOT if n == 1 else f"{SME_ROOT}/{n}"
-        append_sections(info, f"SmartEventCollectLogs {meta.get('name', d.name)}",
-                        [(f"{prefix}/{p.relative_to(files_root).as_posix()}", p) for p in _files(files_root)]
-                        if files_root.is_dir() else [])
-        records.append({"kind": "smecollect", "n": n, "name": meta.get("name", d.name),
-                        "added_at": meta.get("added_at", ""), "files": meta.get("files", 0),
-                        "bytes": meta.get("bytes", 0)})
-    return parts + records
+    return parts + logsources.apply(entry_dir, info, main_host)
 
 
 def store_domains(archives: list[Path], entry_dir: Path, max_ratio: int, folder: str = DOMAINS) -> None:

@@ -312,9 +312,12 @@ check, its logs); 404 for a domain with no collected files.
             "cls": "cluster_member", "ip": "192.168.138.30", "version": "R82", "cluster": "lab-cluster",
             "state": "", "is_global": false, "this": false, "missing": false, "label": "",
             "sic": {"name": "CN=lab-gw,O=sandbox-lab-gaia..9woj3u", "state": "communicating", "error_code": "48",
+                    "last_modified": "Mon Dec 7 10:56:25 2026", "state_source": "object",
+                    "evidence": {"kind": "ok", "text": "policy installed successfully at 10/12/26 15:06:46",
+                                 "source": "/opt/CPsuite-R82/fw1/log/install_policy.elg"},
                     "session_cert": "CN=lab-gw,O=sandbox-lab-gaia..9woj3u"},
-            "findings": [{"level": "error", "check": 1, "text": "SIC error code 48",
-                          "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"}],
+            "findings": [{"level": "note", "check": 1, "text": "Stale SIC error code 48 on the object: SIC worked after it was recorded (policy installed successfully at 10/12/26 15:06:46)",
+                          "source": "/opt/CPsuite-R82/fw1/log/install_policy.elg"}],
             "members": [], "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"}],
  "edges": [{"from": "lab-cluster", "to": "lab-logserver", "kind": "logs",
             "source": "/opt/CPsuite-R82/fw1/conf/objects_5_0.C"}],
@@ -361,13 +364,25 @@ check, its logs); 404 for a domain with no collected files.
   in `vsx stat` (error), a virtual system with no policy (warn), configured in local.vsall but not in `vsx stat`
   or the reverse (warn). A VS capture alone has no local.vsall: its devices come from `vsx stat` and `notes` say
   so.
-- `sic`: the object's `name` (sic_name), `state` (connection_state) and `error_code`; `registry` (MySICname) on
+- `sic`: the object's `name` (sic_name), `state` (connection_state), `error_code` and `last_modified` (its
+  LastModified time); `state_source` `object` when state or code came from the object; `evidence`
+  `{kind, text, source}`, the newest log event about the machine's SIC dated at or after `last_modified`
+  (`ok` policy installed, `fail` policy install failed for a SIC reason, `reply` answered a management command,
+  `state` SIC state changed to communicating); `registry` (MySICname) on
   the machine itself; `session_cert` when this machine's SIC session cache (`SessionCache_N` folders, the
   certificate names of peers it held SIC sessions with) has that name.
 - Findings (`level` error, warn or note), by `check`:
-  1. `sic_error_code` is not 0.
-  2. `connection_state` is not `communicating` (`SIC not set up` is only a note).
-  3. A Check Point role with no SIC name.
+  Both object fields are written only when SIC is set up or reset (not by policy installs, test SIC status or
+  outages), so a working machine can keep an old or meaningless code. They are weighed against the logs next to
+  the objects file: `install_policy.elg` results and `cpm.elg` gateway replies and state changes, counted only
+  when dated at or after the object's LastModified.
+  1. A policy install that failed for a SIC reason is the newest such event: error. Otherwise a non-zero
+     `sic_error_code`: a note when a later event shows SIC working, else a warning.
+  2. `connection_state` is not `communicating`: a warning, or a note when a later event shows SIC working.
+     `SIC not set up` (uninitialized, no SIC name) is a note, a warning on a secondary management (HA needs SIC).
+  3. A Check Point machine with no SIC name (interoperable devices and objects without Check Point products are
+     skipped; SmartLSM profiles get no SIC checks at all).
+  On a dedicated log server, checks 1-3 read its copy of the management database and say so in the text.
   4. The SIC name's `O=` is not this management's CA (objects from the Global domain may carry the MDS CA).
   5. The SIC names disagree: registry MySICname vs the object, or registry ICAdn vs the object's CA (errors); on
      the primary management, no session in its SIC session cache with the object's name (a warning, since a cache
@@ -403,18 +418,41 @@ curl -s -X POST --data-binary @gw_cpinfo.info.gz \
 It answers at once (201) with `status: "indexing"`. Poll `GET /api/entries/<eid>` until `status` is `ready`
 (sections) and `search_status` is `ready` (search). Accepted: `.info`, `.cpinfo`, `.info.gz`, `.info.tar.gz`,
 CPView databases (`CPViewDB.dat`), and a plain `.tar` holding one of those, such as the output of `cpinfo_collect.sh`
-(the MDS cpinfo plus `domains.tgz`, whose files are added as sections under their original paths).
+(the MDS cpinfo plus `domains.tgz`, whose files are added as sections under their original paths). Anything
+else with text in it (a log collection, a zip, a log file) becomes a `collection` entry (see Log collections).
 
-## Attachments: SmartEventCollectLogs
+## Log collections
 
-`POST /api/entries/{eid}/attachments?filename=AllSmartEvent.out.tgz` with the archive's bytes as the raw body
-attaches the output of `SmartEventCollectLogs` to a cpinfo. Its text files become sections named
-`/SmartEventCollectLogs/<original path>` (`/SmartEventCollectLogs/<n>/<original path>` from the second attachment
-on), after a section `SmartEventCollectLogs <archive name>`, and are searched like the cpinfo's own files. The
-cpinfo re-indexes (status `indexing`, then `ready`). The entry's `attachments` lists each one:
-`{"kind": "smecollect", "n": 1, "name": "AllSmartEvent.out.tgz", "added_at": "...", "files": 54, "bytes": 63000000}`.
-400 when the archive has no `opt/CPrt-R*/` or `tmp/sme-diag/` files, 409 while the cpinfo is still indexing.
-`DELETE /api/entries/{eid}/attachments/{n}` removes one and re-indexes.
+`POST /api/entries/{eid}/attachments?filename=<name>` with the archive's bytes as the raw body adds a log
+collection to an entry (a cpinfo or a collection). Any tar, tar.gz, zip, gz or text file. Its kind is detected
+from the file name and member names: `smecollect` (SmartEventCollectLogs), `api_data` (`api status -s`),
+`da_logs` (`da_cli collect_logs`), `cpm_doctor`, `sho_debug`, `vsec_controller` (`cgcontroller_info.sh`), else
+`generic`. `kind=<kind>` forces one and refuses an archive that is not it (400); `host=<name>` overrides the
+detected host.
+
+- Nested archives are expanded into `<member>.d/` up to 3 levels, except database exports and backups
+  (`upgrade-export*`, `migrate-export*`, `*_backup*.tgz`, `my_trans.tgz`) and members over 300 MB, which are kept
+  as they are and listed. A single-file `.gz` member becomes the file without `.gz`. Binary files are skipped.
+  Same size limit as uploads (`CPV_MAX_RATIO`), at most 50,000 files.
+- Section names: SmartEventCollectLogs under `/SmartEventCollectLogs/<path>` (`/SmartEventCollectLogs/<n>/` from
+  the second one); files of the entry's own host at `/<path>`; another host's at `/hosts/<host>/<path>`; an unknown
+  host's at `/sources/<n>/<path>`; the CloudGuard Controller's flat files under `CloudGuardController/`. The host
+  comes from `.elg` lines (`]@host[`) or `var/log/messages`; a source that names none takes the host of the files
+  it shares byte for byte (4 KB or more) with one host. A different file at a path already taken gets `@src<n>`.
+- Deduplication: a file byte-identical to one the same host already has (the cpinfo's own first) is not added;
+  nor is a log whose lines are a contiguous run of a longer copy of the same log (same base name without `.N` /
+  `.gz`). Each source gets a level-1 section `Source <n>: <kind title> <file> (<host>)` listing its counts, every
+  file left out and why (`same as <section>`, `lines a-b of <section>`), its empty files and kept nested archives.
+- The entry re-indexes (status `indexing`, then `ready`). `attachments` lists each source:
+  `{"kind": "api_data", "title": "Management API data", "n": 1, "name": "...", "host": "...", "host_inferred": false,
+  "added_at": "...", "files": 22, "bytes": 30000000, "added": 18, "dupes": 4, "dupe_bytes": 21000000,
+  "nested_kept": [], "facts": {...}}`.
+- 409 while the entry is still indexing. `DELETE /api/entries/{eid}/attachments/{n}` removes one and re-indexes
+  (400 for `n` 0).
+
+An upload with no cpinfo in it becomes an entry of `kind` `collection`: its upload is source 0 (`n` 0), its
+sections are the sources' files, and its facts (`Type`, `Hostname`, `Version`, `Jumbo take`, `Date`, `Role`, and
+`Sources` once there are several) come from them. A binary file with no text in it fails.
 
 ## VSX
 
@@ -477,7 +515,7 @@ The API tab and `/api/docs` describe each parameter and body; this list is the m
 | `PATCH /api/entries/{eid}` | Change `nickname`, `case_number`, `note`, `keep` |
 | `DELETE /api/entries/{eid}` | Delete a cpinfo |
 | `POST /api/entries/{eid}/reindex` | Rebuild its index from the stored original |
-| `POST /api/entries/{eid}/attachments` | Attach a SmartEventCollectLogs archive (raw body, `filename` in the query); re-indexes |
+| `POST /api/entries/{eid}/attachments` | Add a log collection (raw body, `filename`, optional `kind` and `host` in the query); re-indexes |
 | `DELETE /api/entries/{eid}/attachments/{n}` | Remove attachment `n` and re-index |
 | `POST /api/entries/{eid}/vs/{vsid}/detach` | Take a VSX box's VS capture out into its own entry |
 | `POST /api/entries/{eid}/full-index` | Build the optional full index (faster contains and regex search, more disk) |

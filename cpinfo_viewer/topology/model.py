@@ -51,6 +51,7 @@ class Machine:
     vsid: int | None = None  # a VSX virtual device's VS ID
     domain: str = ""         # VSX: the domain a virtual device (or box) is managed in
     foreign: bool = False    # VSX: managed in another domain than this map's
+    third_party: bool = False  # not a Check Point machine (interoperable device, no CP products): never has SIC
 
 
 @dataclass
@@ -112,6 +113,12 @@ def roles_of(o: Node, cls: str) -> list[str]:
     if not r and (o.text("sic_name") or "opsec" in cls.lower() or "opsec" in typ):
         r.append("other")
     return sorted(r, key=ROLE_ORDER.index)
+
+
+def _last_modified(o: Node) -> str:
+    adm = o.get("AdminInfo")
+    lm = adm.get("LastModified") if adm else None
+    return lm.text("Time") if lm else ""
 
 
 def dn_org(dn: str | None) -> str | None:
@@ -240,7 +247,8 @@ def from_objects(root: Node, source: str, slots: dict | None = None) -> tuple[li
                     version=o.text("svn_version_name"), label=label, source=source,
                     is_global=bool(o.get("AdminInfo")) and o.get("AdminInfo").text("global_level") not in ("", "0"),
                     sic={"name": o.text("sic_name"), "state": o.text("connection_state"),
-                         "error_code": o.text("sic_error_code")})
+                         "error_code": o.text("sic_error_code"), "last_modified": _last_modified(o)},
+                    third_party=cls == "gateway_plain" or o.text("cp_products_installed") == "false")
         if "cluster" in roles:
             m.members = refs(o, "cluster_members")
         m.cluster = _ref(o, "cluster_object")

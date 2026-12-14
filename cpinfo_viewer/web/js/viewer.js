@@ -45,11 +45,12 @@ function drawStatus() {
     t ? `open: ${labelOf(t.sid)}` : null,
     s.domain === '' ? 'showing: MDS level' : s.domain ? `showing: domain ${s.domain}` : null,
     partName(s) ? `showing: ${partName(s)}` : null,
-    smeNames(s).length ? `SmartEvent logs attached (${smeNames(s).join(', ')})` : null,
+    logSources(s).length ? `logs added: ${logSources(s).map((a) => a.title || a.kind).join(', ')}` : null,
     s.entry.search_status === 'building' ? 'search index building' : null].filter(Boolean).join('   |   '));
 }
 
-const smeNames = (s) => (s.entry.attachments || []).filter((a) => a.kind === 'smecollect').map((a) => a.name);
+// Attached log sources (SmartEventCollectLogs, api status -s, DA logs...), without VS captures; n 0 is a collection's own upload
+const logSources = (s) => (s.entry.attachments || []).filter((a) => a.kind !== 'vs');
 
 // ---------- MDS domains: everything (null), the MDS level (''), or one domain server's own files ----------
 const nameOf = (sid) => { const n = S.nodes.get(sid); return n ? (n.path || n.name || '') : ''; };
@@ -685,12 +686,12 @@ function drawGeneralInfo() {
       (s.entry.cpview || []).length ? h('button', { class: 'btn small primary', type: 'button', onclick: () => openSpecial('cpview') }, 'CPView history') : null,
       s.topology && s.topology.available ? h('button', { class: 'btn small primary', type: 'button', title: 'Map of the Check Point machines this cpinfo knows: policy, logs, clusters, SIC', onclick: () => openSpecial('topology') }, 'Topology') : null,
       s.giOpen ? h('button', { class: 'btn small' + (s.giEdit ? ' on' : ''), type: 'button', title: 'Choose which lines General info shows (saved in the current profile)', onclick: toggleGiEdit }, s.giEdit ? 'Done' : 'Lines') : null,
-      h('button', { class: 'btn small', type: 'button', title: 'Add the output of SmartEventCollectLogs (AllSmartEvent.out.tgz): its logs become searchable here, under /SmartEventCollectLogs/', onclick: attachSme }, 'Attach SmartEvent logs'),
+      h('button', { class: 'btn small', type: 'button', title: 'Add a log collection (SmartEventCollectLogs, api status -s, DA logs, cpm_doctor, sho_debug, CloudGuard Controller, or any tar, zip, gz or text file): its text files become searchable here. Files already here are not added twice.', onclick: attachLogs }, 'Add logs'),
       toggle));
-  const sme = (s.entry.attachments || []).filter((a) => a.kind === 'smecollect');
-  if (sme.length) head.append(h('div', { class: 'row gi-attached' }, h('span', { class: 'muted' }, 'SmartEvent logs attached:'),
-    sme.map((a) => h('span', { class: 'chip', title: `${a.files} files, added ${a.added_at}` }, a.name,
-      h('button', { class: 'btn link', type: 'button', 'aria-label': `Remove ${a.name}`, title: 'Remove these SmartEvent logs (the cpinfo re-indexes)', onclick: () => detachSme(a) }, 'x')))));
+  const srcs = logSources(s);
+  if (srcs.length) head.append(h('div', { class: 'row gi-attached' }, h('span', { class: 'muted' }, s.entry.kind === 'collection' ? 'Logs in this entry:' : 'Logs added:'),
+    srcs.map((a) => h('span', { class: 'chip', title: sourceTip(a) }, `${a.title || a.kind}: ${a.name}`,
+      a.n === 0 ? null : h('button', { class: 'btn link', type: 'button', 'aria-label': `Remove ${a.name}`, title: 'Remove these logs (the entry re-indexes)', onclick: () => detachLogs(a) }, 'x')))));
   const body = [];
   if (s.giOpen) {
     const cols = h('div', { class: 'gi-cols' });
@@ -709,7 +710,7 @@ function drawGeneralInfo() {
   clear(s.el.gi).append(head, ...body);
 }
 
-// Attaching or removing SmartEvent logs re-indexes the cpinfo: wait for it, then reopen the same view.
+// Adding or removing logs re-indexes the entry: wait for it, then reopen the same view.
 async function reopenWhenReady(s) {
   const state = viewState(s);
   for (;;) {
@@ -721,22 +722,31 @@ async function reopenWhenReady(s) {
   }
 }
 
-function attachSme() {
+// A log source's details: where its files went and what was left out
+function sourceTip(a) {
+  const where = a.kind === 'smecollect' ? 'under /SmartEventCollectLogs/' : a.host ? `host ${a.host}${a.host_inferred ? ' (inferred)' : ''}` : 'host unknown, under /sources/' + a.n + '/';
+  return [`${a.files} files, ${a.added === undefined ? a.files : a.added} added, ${where}`,
+    a.dupes ? `${a.dupes} already here, not added twice` : null,
+    (a.nested_kept || []).length ? `${a.nested_kept.length} nested archive(s) kept unexpanded` : null,
+    a.added_at ? `added ${a.added_at}` : null, 'Its "Source" section lists every file left out and why.'].filter(Boolean).join('\n');
+}
+
+function attachLogs() {
   const s = S;
-  const pick = h('input', { type: 'file', accept: '.tgz,.tar,.gz' });
+  const pick = h('input', { type: 'file', accept: '.tgz,.tar,.gz,.zip,.log,.elg,.txt' });
   pick.onchange = async () => {
     const f = pick.files[0];
     if (!f) return;
-    toast(`Attaching ${f.name}; the cpinfo re-indexes and reopens when ready.`);
+    toast(`Adding ${f.name}; the entry re-indexes and reopens when ready.`);
     try { await api.attach(s.id, f); } catch (e) { toast(e.message); return; }
     reopenWhenReady(s);
   };
   pick.click();
 }
 
-async function detachSme(a) {
+async function detachLogs(a) {
   const s = S;
-  if (!await dialog('Remove SmartEvent logs', h('p', {}, `Remove ${a.name} from this cpinfo? It re-indexes without them.`), [['Cancel', false], ['Remove', true]])) return;
+  if (!await dialog('Remove logs', h('p', {}, `Remove ${a.name} from this entry? It re-indexes without them.`), [['Cancel', false], ['Remove', true]])) return;
   try { await api.detach(s.id, a.n); } catch (e) { toast(e.message); return; }
   reopenWhenReady(s);
 }
