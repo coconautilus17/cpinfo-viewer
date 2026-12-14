@@ -1,4 +1,5 @@
 import io
+import time
 import json
 from pathlib import Path
 
@@ -338,3 +339,77 @@ def test_second_attachment_numbered(lib, modern_gz, tmp_path):
     assert "/SmartEventCollectLogs/opt/CPrt-R82/log/RFL.log" in names
     assert "/SmartEventCollectLogs/2/opt/CPrt-R82/log/RFL.log" in names
     assert [a["n"] for a in e.attachments] == [1, 2]
+
+
+def test_attach_several_then_one_reindex(lib, modern_gz, tmp_path):
+    from tests.fixtures import archives as A
+    e = lib.wait(_upload(lib, modern_gz).id, 30)
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    p1, p2 = A.da_logs(a), A.vsec_controller(b)
+    lib.attach(e.id, p1.name, p1, reindex=False)          # stored only: the entry stays ready, unchanged
+    assert lib.get(e.id).status == "ready" and lib.get(e.id).attachments == []
+    lib.attach(e.id, p2.name, p2)                           # the last one re-indexes, with both
+    e = lib.wait(e.id, 30)
+    assert [(x["kind"], x["n"]) for x in e.attachments] == [("da_logs", 1), ("vsec_controller", 2)]
+
+
+def _up(lib, p, case="", nick=""):
+    with open(p, "rb") as f:
+        return lib.add_upload(p.name, f, case_number=case, nickname=nick)
+
+
+def test_logs_with_a_case_number_join_that_case_entry(lib, modern_gz, tmp_path):
+    from tests.fixtures import archives as A
+    cp = _up(lib, modern_gz, case="6-0001")
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    j1 = _up(lib, A.da_logs(a), case=" 6-0001 ")            # same case (spaces ignored), cpinfo still indexing
+    j2 = _up(lib, A.vsec_controller(b), case="6-0001")
+    assert j1.id == cp.id and j2.id == cp.id                 # no new entries: they joined the cpinfo
+    e = lib.wait(cp.id, 30)
+    for _ in range(60):                                      # it re-indexes once more for the joined logs
+        e = lib.wait(cp.id, 30)
+        if len(e.attachments) == 2:
+            break
+        time.sleep(0.1)
+    assert e.kind == "cpinfo" and [(x["kind"], x["n"]) for x in e.attachments] == [("da_logs", 1), ("vsec_controller", 2)]
+    assert len(lib.list()) == 1
+
+
+def test_case_bundling_never_merges_cpinfos_and_needs_a_case(lib, modern_gz, tmp_path):
+    from tests.fixtures import archives as A
+    a = _up(lib, modern_gz, case="6-0002")
+    b = _up(lib, modern_gz, case="6-0002")                    # a second cpinfo of the case stays its own entry
+    c = _up(lib, A.da_logs(tmp_path))                         # no case number: its own Logs only entry
+    assert len({a.id, b.id, c.id}) == 3
+
+
+def test_logs_batch_with_a_new_case_makes_one_entry(lib, tmp_path):
+    from tests.fixtures import archives as A
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.mkdir()
+    b.mkdir()
+    first = _up(lib, A.da_logs(a), case="6-0003")
+    second = _up(lib, A.api_data(b), case="6-0003")
+    assert second.id == first.id
+    for _ in range(100):
+        e = lib.wait(first.id, 30)
+        if len(e.attachments) == 2:
+            break
+        time.sleep(0.1)
+    assert e.kind == "collection" and [(x["kind"], x["n"]) for x in e.attachments] == [("da_logs", 0), ("api_data", 1)]
+
+
+def test_case_bundling_prefers_the_entry_of_the_same_host(lib, tmp_path):
+    from tests.fixtures import archives as A
+    dirs = [tmp_path / str(i) for i in range(3)]
+    for d in dirs:
+        d.mkdir()
+    gw = lib.wait(_up(lib, A.da_logs(dirs[0], host="gw-x"), case="6-0004").id, 30)
+    mg = lib.wait(_up(lib, A.sho_debug(dirs[1], host="mgmt-x"), case="6-0005").id, 30)
+    lib.update(mg.id, case_number="6-0004")                   # two entries in the case now
+    j = _up(lib, A.api_data(dirs[2], host="mgmt-x"), case="6-0004")
+    assert j.id == mg.id

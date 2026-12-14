@@ -167,7 +167,8 @@ on their own.
   (VS0), and each domain or VS (navigator, search and topology follow). A full VS cpinfo taken by hand
   (`vsenv <id>`, then `cpinfo`) and uploaded on its own joins its box's VS0 entry (same host, box and device list,
   within 7 days); **Detach** makes it its own entry again.
-- **Log collections**: **Add logs** to a cpinfo, or upload one on its own (a **Logs only** entry): SmartEventCollectLogs
+- **Log collections**: **Add logs** to a cpinfo, or upload one on its own (a **Logs only** entry; with a case number
+  that already has an entry, it is added to that entry instead): SmartEventCollectLogs
   (under `/SmartEventCollectLogs/`), `api status -s`, the CPUSE Deployment Agent logs, `cpm_doctor`, `sho_debug.sh`,
   the CloudGuard Controller logs, or any tar, zip, gz or text file. Files of the entry's own machine keep their real
   paths, another machine's go under `/hosts/<host>/`. A file the entry already has (the same bytes, or a log that is

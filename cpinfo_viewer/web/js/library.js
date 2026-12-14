@@ -140,14 +140,18 @@ export function render(root, ctx) {
     // one drop or file choice is one batch: every file gets the nickname and case number typed for it
     const fields = { nickname: nick.value, case_number: caseNo.value };
     let failed = false;
+    // with a case number, log collections join the case's entry: send the cpinfos first so they have one to join
+    const isCpinfo = (f) => /\.(info|cpinfo)(\.gz|\.tar\.gz|\.tgz)?$/i.test(f.name);
+    files = fields.case_number.trim() ? [...files].sort((a, b) => isCpinfo(b) - isCpinfo(a)) : [...files];
     for (const f of files) {
       const bar = h('i');
       const label = h('span', { class: 'mono', style: { fontSize: '12px' } }, `${f.name}: uploading`);
       clear(progress).append(label, h('div', { class: 'progress' }, bar));
       progress.classList.remove('hidden');
       try {
-        await api.upload(f, fields, (p) => { bar.style.width = (p * 100).toFixed(0) + '%'; });
-        label.textContent = `${f.name}: uploaded, indexing`;
+        const r = await api.upload(f, fields, (p) => { bar.style.width = (p * 100).toFixed(0) + '%'; });
+        label.textContent = r.joined ? `${f.name}: logs added to ${r.nickname || r.filename} (case ${r.case_number}), re-indexing`
+          : `${f.name}: uploaded, indexing`;
       } catch (e) { label.textContent = `${f.name}: ${e.message}`; failed = true; }
       await refresh();
     }
@@ -179,12 +183,12 @@ export function render(root, ctx) {
     h('button', { class: 'btn small', type: 'button', onclick: stop(() => remove(m.e)) }, 'Delete'),
   ].filter(Boolean);
   const attachLogs = (m) => {
-    const pick = h('input', { type: 'file', accept: LOGS_ACCEPT });
+    const pick = h('input', { type: 'file', accept: LOGS_ACCEPT, multiple: true });
     pick.onchange = async () => {
-      const f = pick.files[0];
-      if (!f) return;
-      toast(`Adding ${f.name}; the entry re-indexes.`);
-      try { await api.attach(m.id, f); } catch (err) { toast(err.message); }
+      const fs = [...pick.files];
+      if (!fs.length) return;
+      toast(fs.length === 1 ? `Adding ${fs[0].name}; the entry re-indexes.` : `Adding ${fs.length} files; the entry re-indexes once.`);
+      try { const bad = await api.attachAll(m.id, fs); if (bad.length) toast('Not added: ' + bad.join('; ')); } catch (err) { toast(err.message); }
       refresh();
     };
     pick.click();

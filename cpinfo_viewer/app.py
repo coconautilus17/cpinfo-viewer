@@ -8,6 +8,7 @@ import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import quote
 
@@ -258,33 +259,37 @@ def create_app(settings: Settings) -> FastAPI:
     async def upload(request: Request, filename: str, nickname: str = "", case_number: str = "", note: str = ""):
         """Add a cpinfo: send the file's bytes as the raw body (Content-Type application/octet-stream) with filename
         in the query. Accepts .info, .cpinfo, .info.gz, .info.tar.gz and CPView databases; any other tar, zip, gz or text
-        file becomes a log collection entry (kind collection). Answers at once
-        with status indexing; poll GET /api/entries/{eid} until status is ready (browsing) and
+        file becomes a log collection entry (kind collection). A log collection sent with a case_number that already
+        has an entry joins that entry instead (as if added with POST .../attachments): the entry of the same host
+        when the case has several, else its newest cpinfo; the answer is that entry, with "joined": true. Answers at
+        once with status indexing; poll GET /api/entries/{eid} until status is ready (browsing) and
         search_status is ready (search)."""
+        started = datetime.now(timezone.utc).isoformat(timespec="microseconds")
         tmp = await receive(request)
         try:
             e = await run_in_threadpool(lib().adopt, filename, tmp, nickname=nickname, case_number=case_number, note=note)
         finally:
             tmp.unlink(missing_ok=True)
-        return asdict(e)
+        return {**asdict(e), "joined": e.uploaded_at < started}
 
     @app.post("/api/entries/{eid}/attachments", status_code=201, openapi_extra={"requestBody": {"required": True,
               "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
               "description": "The archive's bytes as the raw body (not multipart)"}})
-    async def attach(eid: str, request: Request, filename: str, kind: str = "", host: str = ""):
+    async def attach(eid: str, request: Request, filename: str, kind: str = "", host: str = "", reindex: bool = True):
         """Add a log collection to an entry (a cpinfo or a collection): raw body, filename in the query. Any tar,
         tar.gz, zip, gz or text file; the kind is detected (smecollect, api_data, da_logs, cpm_doctor, sho_debug,
         vsec_controller, else generic) or forced with kind, which then refuses an archive of another kind. Its text
         files become sections: SmartEventCollectLogs under /SmartEventCollectLogs/[<n>/]; files of the entry's own
         host at their real paths; another host's under /hosts/<host>/; an unknown host's under /sources/<n>/.
         Files the entry already has (byte-identical, or a log that is a run of lines of another copy) are listed
-        in the source's manifest section instead of added twice. host overrides the detected host. The entry
+        in the source's manifest section instead of added twice. host overrides the detected host. reindex=false
+        only stores it (the entry stays ready, unchanged): to add several, send all but the last that way. The entry
         re-indexes (status indexing until done) and lists it in attachments. 400 when the archive is unusable or
         not the forced kind, 409 while the entry is still indexing."""
         lib().get(eid)
         tmp = await receive(request)
         try:
-            e = await run_in_threadpool(lib().attach, eid, filename, tmp, kind or None, host)
+            e = await run_in_threadpool(lib().attach, eid, filename, tmp, kind or None, host, reindex)
         finally:
             tmp.unlink(missing_ok=True)
         return asdict(e)

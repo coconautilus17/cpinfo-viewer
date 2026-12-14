@@ -98,6 +98,8 @@ class Library:
         self.root.mkdir(parents=True, exist_ok=True)
         self.db_path = settings.data_dir / "library.db"
         self._lock = threading.RLock()
+        self._attach_lock = threading.Lock()
+        self._again: set[str] = set()      # entries to re-index once their running index job ends
         self._join_lock = threading.Lock()
         self._con = sqlite3.connect(self.db_path, check_same_thread=False)
         self._con.execute("pragma journal_mode=wal")
@@ -214,13 +216,25 @@ class Library:
             shutil.rmtree(d, ignore_errors=True)
             raise
         e.size_bytes = size
+        try:
+            joined = self._join_case(e.filename, dst, e.case_number)
+        except BaseException:
+            shutil.rmtree(d, ignore_errors=True)
+            raise
+        if joined is not None:
+            shutil.rmtree(d, ignore_errors=True)
+            return joined
         self._save(e)
         if self._pool:
             self._pool.submit(self._index_job, e.id)
         return e
 
     def adopt(self, filename: str, src: Path, nickname: str = "", case_number: str = "", note: str = "") -> Entry:
-        """Move an already-received file (same filesystem) into a new entry."""
+        """Move an already-received file (same filesystem) into a new entry, or, for a log collection whose case
+        number already has an entry, into that entry (see _join_case)."""
+        joined = self._join_case(filename, src, case_number)
+        if joined is not None:
+            return joined
         e = Entry(id=uuid.uuid4().hex, filename=Path(filename or "upload").name, nickname=nickname.strip(),
                   case_number=case_number.strip(), note=note.strip(),
                   uploaded_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"))
@@ -281,19 +295,54 @@ class Library:
             self._con.commit()
         shutil.rmtree(self.entry_dir(entry_id), ignore_errors=True)
 
-    def attach(self, entry_id: str, filename: str, src: Path, kind: str | None = None, host: str = "") -> Entry:
+    def attach(self, entry_id: str, filename: str, src: Path, kind: str | None = None, host: str = "",
+               reindex: bool = True, queue: bool = False) -> Entry:
         """Add a log collection to an entry (a cpinfo or a collection): SmartEventCollectLogs, Management API data,
         Deployment Agent logs, cpm_doctor, Shared Objects debug, CloudGuard Controller logs, or any tar / zip / gz /
         text file. Stored under attached/src-<n>/; its text files are appended as sections (by host, deduplicated)
         at the re-index started here. kind forces a kind (and refuses an archive that is not one); host overrides
-        the detected host. src is moved into the entry."""
+        the detected host. src is moved into the entry. reindex=False only stores it (the entry stays ready and
+        unchanged): adding several at once re-indexes once, with the last. queue=True also takes an entry that is
+        still indexing: the logs are stored and it re-indexes again when that ends (case bundling)."""
         e = self.get(entry_id)
-        if e.status != "ready" or e.kind not in ("cpinfo", "collection"):
+        busy_ok = queue and e.status == "indexing"
+        if not busy_ok and (e.status != "ready" or e.kind not in ("cpinfo", "collection")):
             raise NotReady("This entry is still being indexed (or failed); add logs once it is ready.")
         d = self.entry_dir(entry_id)
-        logsources.store(d, logsources.next_n(d), filename, src, self.settings, kind_id=kind or None, host=host)
-        self.reindex(entry_id)
+        with self._attach_lock:          # two adds at once must not take the same number
+            logsources.store(d, logsources.next_n(d), filename, src, self.settings, kind_id=kind or None, host=host)
+        if reindex:
+            with self._lock:
+                busy = self.get(entry_id).status == "indexing"
+                if busy:
+                    self._again.add(entry_id)     # the running index job re-indexes when it ends
+            if not busy:
+                self.reindex(entry_id)
         return self.get(entry_id)
+
+    @staticmethod
+    def _case_key(case: str) -> str:
+        return re.sub(r"\s+", "", case or "").casefold()
+
+    def _join_case(self, filename: str, path: Path, case_number: str) -> Entry | None:
+        """A log collection uploaded with a case number joins that case's entry, as if added with Add logs: the
+        entry of the same host when the case has several, else its newest cpinfo, else its newest entry. A cpinfo
+        never joins; without a case number, or a case with no entry yet, nothing joins."""
+        key = self._case_key(case_number)
+        if not key:
+            return None
+        cands = [e for e in self.list() if self._case_key(e.case_number) == key and e.status != "failed"
+                 and e.kind in ("cpinfo", "collection")]
+        if not cands or not logsources.is_log_collection(path):
+            return None
+        target = cands[0]
+        if len(cands) > 1:
+            host = logsources.peek_host(path, filename, self.settings,
+                                        self.settings.data_dir / "tmp" / f"peek-{uuid.uuid4().hex}")
+            same = [e for e in cands if host and e.facts.get("Hostname") == host]
+            target = (same or [e for e in cands if e.kind == "cpinfo"] or cands)[0]
+        self.attach(target.id, filename, path, queue=True)
+        return self.get(target.id)
 
     def detach(self, entry_id: str, n: int) -> Entry:
         """Remove attachment n and re-index without it."""
@@ -543,7 +592,11 @@ class Library:
                 setattr(cur, k, v)
             cur.disk_bytes = _dir_size(d)
             self._save(cur)
-        if result.get("status") == "ready" and result.get("kind") != "cpview":
+            again = entry_id in self._again       # logs joined it while this job ran: index once more
+            self._again.discard(entry_id)
+        if again and result.get("status") != "failed":
+            self.reindex(entry_id)
+        elif result.get("status") == "ready" and result.get("kind") != "cpview":
             self._search_job(entry_id)
 
     # ---------- VSX: a virtual system's capture joins its box's VS0 entry ----------

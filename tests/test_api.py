@@ -859,3 +859,29 @@ def test_lean_vsx_tar(client, tmp_path):
     client.post(f"/api/entries/{e['id']}/reindex")
     assert [a["vsid"] for a in _kinds(_wait_ready(client, e["id"]), "vs")] == [1, 4]
     assert client.post(f"/api/entries/{e['id']}/vs/4/detach").status_code == 404     # lean parts are not cpinfos
+
+
+def test_attach_several_reindex_once(client, modern_gz):
+    e = _upload(client, modern_gz)
+    r = client.post(f"/api/entries/{e['id']}/attachments", params={"filename": "a.tgz", "reindex": "false"},
+                    content=_sme_tgz((("home/admin/a.txt", b"FIRST_MARKER\n"),)))
+    assert r.status_code == 201 and r.json()["status"] == "ready"
+    r = client.post(f"/api/entries/{e['id']}/attachments", params={"filename": "b.tgz"},
+                    content=_sme_tgz((("home/admin/b.txt", b"SECOND_MARKER\n"),)))
+    assert r.status_code == 201
+    e = _wait_ready(client, e["id"])
+    assert [x["n"] for x in e["attachments"]] == [1, 2]
+    assert _hit_names(client, e["id"], "FIRST_MARKER") and _hit_names(client, e["id"], "SECOND_MARKER")
+
+
+def test_upload_logs_with_case_joins_entry(client, modern_gz):
+    with open(modern_gz, "rb") as f:
+        r = client.post("/api/entries", params={"filename": modern_gz.name, "case_number": "6-0042"}, content=f.read())
+    eid = r.json()["id"]
+    assert r.json()["joined"] is False
+    _wait_ready(client, eid)
+    r = client.post("/api/entries", params={"filename": "logs.tgz", "case_number": "6-0042"},
+                    content=_sme_tgz((("home/admin/x.txt", b"CASE_MARKER\n"),)))
+    assert r.status_code == 201 and r.json()["id"] == eid and r.json()["joined"] is True
+    e = _wait_ready(client, eid)
+    assert [a["n"] for a in e["attachments"]] == [1] and _hit_names(client, eid, "CASE_MARKER")

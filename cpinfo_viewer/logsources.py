@@ -118,6 +118,58 @@ def _gz_is_tar(p: Path) -> bool:
         return False
 
 
+CPINFO_MEMBER = re.compile(r"\.(info|cpinfo)$", re.I)
+CPINFO_NESTED = re.compile(r"\.(info|cpinfo)\.(tar\.gz|tgz|gz)$", re.I)
+CPINFO_BANNER = b"Check Point Support Information"
+
+
+def is_log_collection(p: Path) -> bool:
+    """Whether an upload is a log collection rather than a cpinfo (or a CPView database): no cpinfo banner in it,
+    and in an archive no member that is a cpinfo (a .info / .cpinfo with the banner, or a nested .info.tar.gz)."""
+    kind = _magic(p)
+    with open(p, "rb") as f:
+        if f.read(16) == b"SQLite format 3\x00":
+            return False
+    if kind == "zip":
+        return True
+    if kind == "file" or (kind == "gzip" and not _gz_is_tar(p)):
+        try:
+            if kind == "gzip":
+                with gzip.open(p, "rb") as g:
+                    head = g.read(64 * 1024)
+            else:
+                head = _head(p)
+        except (OSError, EOFError, zlib.error):
+            return True
+        return CPINFO_BANNER not in head
+    try:
+        with tarfile.open(p, "r|*") as tf:
+            for m in tf:
+                if not m.isreg():
+                    continue
+                name = _norm(m.name)
+                if CPINFO_NESTED.search(name):
+                    return False
+                if CPINFO_MEMBER.search(name):
+                    fi = tf.extractfile(m)
+                    if fi is not None and CPINFO_BANNER in fi.read(64 * 1024):
+                        return False
+    except (tarfile.TarError, OSError, EOFError, zlib.error):
+        return False             # unreadable: let the normal upload path report it
+    return True
+
+
+def peek_host(p: Path, filename: str, settings, scratch: Path) -> str:
+    """The host a log collection comes from, without storing it (unpacked into scratch, then removed)."""
+    try:
+        up = unpack_source(p, scratch, filename, settings.max_ratio, getattr(settings, "nested_max_bytes", NESTED_MAX))
+        return host_of([(f.relative_to(scratch).as_posix(), f) for f in up.files if not is_binary(f)])
+    except FormatError:
+        return ""
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
 def detect(filename: str, members: list[str]) -> Kind:
     base = PurePosixPath(filename.replace("\\", "/")).name
     for k in KINDS[:-1]:

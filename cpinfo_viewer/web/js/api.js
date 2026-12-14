@@ -79,6 +79,20 @@ export const api = {
   policy: (id) => req('GET', `${E(id)}/policy`),
   topology: (id, domain) => req('GET', `${E(id)}/topology?` + q({ domain })),
   attach: (id, file) => req('POST', `${E(id)}/attachments?` + q({ filename: file.name }), file),
+  // Several log files at once: all but the last are only stored, the last re-indexes the entry once with all of them.
+  // Returns the names that were refused, with why; when the last one is refused, the entry is re-indexed anyway.
+  attachAll: async (id, files) => {
+    const refused = [];
+    let stored = 0;
+    for (const [i, f] of [...files].entries()) {
+      const last = i === files.length - 1;
+      try {
+        await req('POST', `${E(id)}/attachments?` + q({ filename: f.name, reindex: last ? undefined : 'false' }), f);
+        stored++;
+      } catch (e) { refused.push(`${f.name}: ${e.message}`); if (last && stored) await req('POST', E(id) + '/reindex'); }
+    }
+    return refused;
+  },
   detach: (id, n) => req('DELETE', `${E(id)}/attachments/${n}`),
   detachVs: (id, vsid) => req('POST', `${E(id)}/vs/${vsid}/detach`),
   policyObjects: (id, table, search) => req('GET', `${E(id)}/policy/objects?` + q({ table, q: search })),

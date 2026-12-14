@@ -733,12 +733,15 @@ function sourceTip(a) {
 
 function attachLogs() {
   const s = S;
-  const pick = h('input', { type: 'file', accept: '.tgz,.tar,.gz,.zip,.log,.elg,.txt' });
+  const pick = h('input', { type: 'file', accept: '.tgz,.tar,.gz,.zip,.log,.elg,.txt', multiple: true });
   pick.onchange = async () => {
-    const f = pick.files[0];
-    if (!f) return;
-    toast(`Adding ${f.name}; the entry re-indexes and reopens when ready.`);
-    try { await api.attach(s.id, f); } catch (e) { toast(e.message); return; }
+    const fs = [...pick.files];
+    if (!fs.length) return;
+    toast(fs.length === 1 ? `Adding ${fs[0].name}; the entry re-indexes and reopens when ready.` : `Adding ${fs.length} files; the entry re-indexes once and reopens when ready.`);
+    let bad;
+    try { bad = await api.attachAll(s.id, fs); } catch (e) { toast(e.message); return; }
+    if (bad.length) toast('Not added: ' + bad.join('; '));
+    if (bad.length === fs.length) return;
     reopenWhenReady(s);
   };
   pick.click();

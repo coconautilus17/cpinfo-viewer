@@ -447,10 +447,16 @@ detected host.
   `{"kind": "api_data", "title": "Management API data", "n": 1, "name": "...", "host": "...", "host_inferred": false,
   "added_at": "...", "files": 22, "bytes": 30000000, "added": 18, "dupes": 4, "dupe_bytes": 21000000,
   "nested_kept": [], "facts": {...}}`.
+- `reindex=false` only stores the source (the entry stays `ready` and unchanged). To add several, send all but the
+  last that way: the entry re-indexes once, with all of them.
 - 409 while the entry is still indexing. `DELETE /api/entries/{eid}/attachments/{n}` removes one and re-indexes
   (400 for `n` 0).
 
-An upload with no cpinfo in it becomes an entry of `kind` `collection`: its upload is source 0 (`n` 0), its
+An upload with no cpinfo in it sent with a `case_number` that already has an entry joins that entry as a source
+(the entry of the same host when the case has several, else the case's newest cpinfo, else its newest entry; case
+numbers compare without spaces or letter case); the answer is that entry with `"joined": true`, and it re-indexes,
+after its current index if one is running. A cpinfo never joins. Otherwise it becomes an entry of `kind`
+`collection`: its upload is source 0 (`n` 0), its
 sections are the sources' files, and its facts (`Type`, `Hostname`, `Version`, `Jumbo take`, `Date`, `Role`, and
 `Sources` once there are several) come from them. A binary file with no text in it fails.
 
