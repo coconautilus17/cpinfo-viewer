@@ -1,6 +1,7 @@
 // How to: a short guide to every page, plus setup notes (DiagnosticsView rule XMLs for each way of running it).
 import { api } from './api.js';
-import { h, clear } from './util.js';
+import { h, clear, debounce } from './util.js';
+import { dictionary, matches } from './cpvdict.js';
 
 const code = (s) => h('code', {}, s);
 const pre = (s) => h('pre', { class: 'howto-pre' }, s);
@@ -100,6 +101,7 @@ const SECTIONS = [
     h('p', {}, 'Opens from the ', h('b', {}, 'CPView history'), ' button in the viewer (or directly for an uploaded CPView database).'),
     h('ul', {},
       h('li', {}, h('b', {}, 'Charts'), ': tick a preset on the left, or open a table in the Explorer, choose what to split by (per core, per interface...) and click a column.'),
+      h('li', {}, h('b', {}, 'Names'), ': the Explorer shows readable table and column names by default; ', h('b', {}, 'Original names'), ' switches to the database\'s own and back (hover shows the other). ', h('b', {}, 'Dictionary'), ' opens the CPView history dictionary at the bottom of this page.'),
       h('li', {}, h('b', {}, 'Time window'), ': one window for every chart. Set it with the From / to picker, a quick Span (15 min to 7 days, centred on the current window), the arrows, − / +, or Whole range. The bar under the picker shows where the window sits in the whole history: drag it to move in time, click beside it to jump.'),
       h('li', {}, h('b', {}, 'On a chart'), ': drag across it to zoom to that range, double-click for the whole range, ', ...keys('Ctrl'), ' (', ...keys('⌘'), ' on a Mac) + wheel zooms at the pointer, ', ...keys('Shift'), ' + wheel or a sideways swipe moves in time. A plain wheel scrolls the page.'),
       h('li', {}, h('b', {}, 'Predefined'), ' sections come from the built-in rules (DiagnosticsView\'s, when the server has them) and are listed first; ', h('b', {}, 'User defined'), ' sections, your own sets of charts, follow.'),
@@ -171,7 +173,42 @@ const SECTIONS = [
       h('li', {}, 'Only through the API (for now): one search across every cpinfo (', code('/api/search'), '). Regex search is in the Viewer and in the API (', code('mode=regex'), ').'),
       h('li', {}, 'Saves to a profile accept ', code('base_version'), ': if someone saved in between, the call is refused (409) instead of overwriting their change.')),
     pre("curl -s 'http://<server>:4434/api/search?q=(?i)fwk_.*crash&mode=regex&limit=50'")]],
+  ['cpvdict', 'CPView history dictionary', cpviewDictionary],
 ];
+
+// What each CPView history table is about, by feature area, with a filter. Shown last in How to.
+function cpviewDictionary() {
+  const groups = dictionary();
+  const q = h('input', { class: 'field', type: 'search', placeholder: 'Filter: a name, a raw table or column name, or words from the text',
+    'aria-label': 'Filter the CPView dictionary', style: { width: '100%', maxWidth: '560px' } });
+  const count = h('span', { class: 'muted small' });
+  const list = h('div', { class: 'cpvdict' });
+  const draw = () => {
+    clear(list);
+    let shown = 0;
+    for (const g of groups) {
+      const hits = g.tables.filter((e) => !q.value.trim() || matches(g, e, q.value));
+      if (!hits.length) continue;
+      shown += hits.length;
+      list.append(h('h3', {}, g.area), g.about ? h('p', {}, g.about) : null,
+        h('dl', {}, hits.flatMap((e) => [
+          h('dt', {}, h('b', {}, e.label), ' ', h('code', { class: 'muted' }, e.raw)),
+          h('dd', {}, e.text ? h('div', {}, e.text) : null,
+            e.columns.length ? h('details', {}, h('summary', { class: 'muted small' }, `${e.columns.length} columns`),
+              h('ul', { class: 'small' }, e.columns.map(([label, raw]) => h('li', {}, label, ' ', h('code', { class: 'muted' }, raw))))) : null)])));
+    }
+    const total = groups.reduce((n, g) => n + g.tables.length, 0);
+    count.textContent = q.value.trim() ? `${shown} of ${total} tables` : `${total} tables`;
+    if (!shown) list.append(h('p', { class: 'muted' }, 'Nothing matches.'));
+  };
+  q.oninput = debounce(draw, 150);
+  draw();
+  return [
+    h('p', { class: 'note' }, h('b', {}, 'Disclaimer: '), 'these explanations are Claude\'s (an AI\'s) interpretation of the table and column names, written from general Check Point knowledge and not checked against Check Point documentation. Some are likely incomplete or wrong; ones marked "(assessment)" are the least certain. Treat them as a starting point, not as a reference.'),
+    h('p', {}, 'The tables CPView history records, as the Explorer in CPView history lists them (with readable names on), grouped by feature area. Each table shows its name in the database; open its columns to see what it records. Tables seen on R82 gateways, management servers, an MDS and a VSX; other versions and blades can have more, which the Explorer still names word by word.'),
+    h('div', { class: 'row', style: { gap: '10px', alignItems: 'center', margin: '8px 0' } }, q, count),
+    list];
+}
 
 // A guide page: contents on the left, sections on the right. Shared by How to and API.
 // sections: [id, title, () => nodes]; route: the page's hash (contents links scroll, they do not navigate).
@@ -187,7 +224,7 @@ export function guidePage(root, { route, heading, intro = [], sections }) {
   return { toc, body };
 }
 
-export function render(root, ctx) {
+export function render(root, ctx, section = '') {
   const status = h('p', { class: 'note' }, 'Checking this server...');
   api.health().then((r) => {
     status.textContent = r.builtin === 'checkpoint'
@@ -197,4 +234,5 @@ export function render(root, ctx) {
       : 'This server uses the starter rules shipped with cpinfo-viewer. To use DiagnosticsView\'s own rules, see Setup.';
   }).catch(() => { status.textContent = ''; });
   guidePage(root, { route: '#/howto', heading: 'How to use cpinfo-viewer', intro: [status], sections: SECTIONS });
+  if (section) requestAnimationFrame(() => document.getElementById('howto-' + section)?.scrollIntoView());   // #/howto/<section>
 }

@@ -83,7 +83,7 @@ function route() {
     categories.render(app, ctx);
   } else if (page === 'howto') {
     current = howto;
-    howto.render(app, ctx);
+    howto.render(app, ctx, arg);
   } else if (page === 'api') {
     current = apidoc;
     apidoc.render(app, ctx);

@@ -181,6 +181,12 @@ Opens from the **CPView history** button in the viewer (or directly for an uploa
 
 - **Charts**: tick a preset on the left, or open a table in the Explorer, choose what to split by (per core,
   per interface...) and click a column.
+- **Readable names**: the Explorer shows readable table and column names ("System: CPU, per core") by
+  default; **Original names** switches to the database's own names and back, per browser. Hovering shows
+  the other name, and the filter finds either.
+- **Dictionary**: the button next to it opens How to > CPView history dictionary, a filterable list of what
+  each table records, grouped by feature area. Its explanations are Claude's (an AI's) interpretation of the
+  names, not Check Point documentation, and some may be wrong.
 - **Sections**: Predefined (the built-in rules) come first, then User defined: your own sets of charts.
 - **Make your own section**: in a profile you can edit (global or your own), get the charts you want on the
   right, press **Save charts as section**, then choose **New section** and a name, or **Add to** one of yours.

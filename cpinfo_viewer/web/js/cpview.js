@@ -5,6 +5,12 @@ import { drawChart, unitOf, fmtTime, seriesColor, CHART_MARGIN } from './charts.
 import { clampWin, zoomAt, panBy, toInput, fromInput } from './timewin.js';
 import { idFilter } from './idfilter.js';
 import { splitPane } from './split.js';
+import { tableLabel, columnLabel } from './cpvnames.js';
+
+// Explorer names: readable (the default) or the database's own, switched by a button and kept per browser
+const readableNames = () => prefs.get().cpvRawNames !== true;
+const tName = (n) => (readableNames() ? tableLabel(n) : n);
+const cName = (n) => (readableNames() ? columnLabel(n) : n);
 
 const SPLIT_HINT = /(^name$|_name$|name_of|^if_name|disk_path|device|^id$|_id$|cpu$|instance|vs_?id)/i;
 
@@ -62,7 +68,14 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
     for (const c of inBrowserOrder(user)) side.append(drawSection(c, true));
     if (!user.length) side.append(h('div', { class: 'muted cpv-hint' }, 'Chart what you need (from Predefined or the Explorer), then Save charts as section.'));
     else if (!readonly && user.length > 1) side.append(h('div', { class: 'muted cpv-hint' }, 'Drag a section by its name to reorder.'));
-    side.append(h('div', { class: 'group' }, 'Explorer'));
+    const namesBtn = h('button', { class: 'btn tiny', type: 'button',
+      title: readableNames() ? 'Show the database\'s own table and column names' : 'Show readable table and column names',
+      onclick: (ev) => { ev.stopPropagation(); prefs.set({ cpvRawNames: readableNames() }); namesBtn.textContent = readableNames() ? 'Original names' : 'Readable names';
+        namesBtn.title = readableNames() ? 'Show the database\'s own table and column names' : 'Show readable table and column names'; drawTables(); drawCharts(); } },
+      readableNames() ? 'Original names' : 'Readable names');
+    const dictBtn = h('a', { class: 'btn tiny', href: '#/howto/cpvdict', target: '_blank', rel: 'noopener',
+      title: 'What each CPView table records (How to, CPView history dictionary), in a new tab' }, 'Dictionary');
+    side.append(h('div', { class: 'group row between' }, h('span', {}, 'Explorer'), h('span', { class: 'row', style: { gap: '4px' } }, dictBtn, namesBtn)));
     const q = h('input', { class: 'field', placeholder: 'Filter tables', 'aria-label': 'Filter tables', style: { margin: '6px 10px', width: 'calc(100% - 20px)' } });
     const list = h('div', {});
     side.append(q, list);
@@ -70,27 +83,29 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
       if (!schema) { list.append(h('div', { class: 'muted', style: { padding: '4px 12px' } }, 'Loading tables...')); schema = await api.cpviewSchema(entryId, state.source); }
       clear(list);
       const f = q.value.toLowerCase();
-      const tables = schema.tables.filter((t) => !f || t.name.toLowerCase().includes(f) || t.columns.some((c) => c.name.toLowerCase().includes(f)));
+      const hit = (raw, label) => raw.toLowerCase().includes(f) || label.toLowerCase().includes(f);   // either name finds it
+      const tables = schema.tables.filter((t) => !f || hit(t.name, tableLabel(t.name)) || t.columns.some((c) => hit(c.name, columnLabel(c.name))));
+      if (readableNames()) tables.sort((a, b) => tableLabel(a.name).localeCompare(tableLabel(b.name)));
       for (const t of tables.slice(0, 300)) {
         const open = state.openTable === t.name;
-        list.append(h('div', { class: 'trow' + (open ? ' sel' : ''), onclick: () => { state.openTable = open ? null : t.name; drawTables(); }, title: t.name },
-          h('span', { class: 'tw' }, open ? '▾' : '▸'), h('span', { class: 'lbl' }, t.name), h('span', { class: 'cnt' }, String(t.rows))));
+        list.append(h('div', { class: 'trow' + (open ? ' sel' : ''), onclick: () => { state.openTable = open ? null : t.name; drawTables(); }, title: readableNames() ? t.name : tableLabel(t.name) },
+          h('span', { class: 'tw' }, open ? '▾' : '▸'), h('span', { class: 'lbl' }, tName(t.name)), h('span', { class: 'cnt' }, String(t.rows))));
         if (!open) continue;
         const splitCols = t.columns.filter((c) => c.enum || SPLIT_HINT.test(c.name));
         const split = h('select', { class: 'field', 'aria-label': 'Split by', style: { margin: '2px 10px 4px 30px', minHeight: '26px' } },
-          new Option('no split', ''), splitCols.map((c) => new Option('split by ' + c.name, c.name)));
+          new Option('no split', ''), splitCols.map((c) => new Option('split by ' + cName(c.name), c.name)));
         if (splitCols[0]) split.value = splitCols[0].name;
         list.append(split);
         for (const c of t.columns) {
           if (c.name === split.value) continue;
-          list.append(h('div', { class: 'trow', style: { paddingLeft: '30px' }, title: 'Add as a chart', onclick: () => {
+          list.append(h('div', { class: 'trow', style: { paddingLeft: '30px' }, title: `Add as a chart (${readableNames() ? c.name : columnLabel(c.name)})`, onclick: () => {
             const key = `x/${t.name}/${c.name}/${split.value}`;
             if (!state.selected.some((x) => x.key === key)) {
               state.selected.push({ key, cat: t.name, name: c.name, table: t.name, axis_x: 'Timestamp', axis_y: c.name, identifier: split.value || null,
                 type: c.enum || c.type === 'TEXT' ? 'Marker' : 'Line' });
               onChange(); drawCharts();
             }
-          } }, h('span', { class: 'lbl' }, c.name), h('span', { class: 'cnt' }, c.enum ? 'enum' : c.type.toLowerCase())));
+          } }, h('span', { class: 'lbl' }, cName(c.name)), h('span', { class: 'cnt' }, c.enum ? 'enum' : c.type.toLowerCase())));
         }
       }
       if (tables.length > 300) list.append(h('div', { class: 'muted', style: { padding: '4px 12px' } }, `${tables.length - 300} more; filter to narrow.`));
@@ -344,7 +359,8 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
     const filterBox = h('div', { class: 'row cpv-filter hidden' });
     const count = h('span', { class: 'muted small' });
     const card = { s, big, box, legend, filterBox, count, data: null, dataKey: null, gen: 0, visible: big, filterReady: false };
-    const head = h('div', { class: 'row between' }, h('b', {}, `${s.cat} / ${s.name}`), h('span', { class: 'row' },
+    const title = s.key && s.key.startsWith('x/') ? `${tName(s.cat)} / ${cName(s.name)}` : `${s.cat} / ${s.name}`;   // Explorer charts carry raw names
+    const head = h('div', { class: 'row between' }, h('b', {}, title), h('span', { class: 'row' },
       h('span', { class: 'mono muted', style: { fontSize: '11px' } }, `${s.table}.${s.axis_y}${s.identifier ? ' by ' + s.identifier : ''}`),
       big ? null : h('button', { class: 'btn small', type: 'button', title: 'Close-up: a large view of this chart', 'aria-label': 'Close-up', onclick: () => openCloseup(s) }, '⤢'),
       big ? null : h('button', { class: 'btn small', type: 'button', 'aria-label': 'Remove chart', onclick: () => {
