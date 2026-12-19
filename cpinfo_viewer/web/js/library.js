@@ -2,6 +2,7 @@
 // shared; each theme lays them out its own way (LAYOUTS). Functions are identical in every theme.
 import { api } from './api.js';
 import { h, clear, debounce, fmtBytes, fmtDate, toast, dialog, prefs } from './util.js';
+import { spin } from './owl.js';
 
 let timer = null;
 let onTheme = null;
@@ -15,9 +16,8 @@ export function destroy() {
 
 const NO_CASE = '(no case number)';
 const LOGS_ABOUT = 'Add a log collection to this entry: SmartEventCollectLogs, api status -s, the CPUSE Deployment Agent logs, '
-  + 'cpm_doctor, sho_debug, the CloudGuard Controller logs, or any tar, zip, gz or text file. Its text files become searchable next '
+  + 'cpm_doctor, sho_debug, the CloudGuard Controller logs, or any other log: a plain file of any name, or a tar, zip, gz, bz2 or xz archive. Its text files become searchable next '
   + 'to the entry\'s own; files it already has are not added twice.';
-const LOGS_ACCEPT = '.tgz,.tar,.gz,.zip,.log,.elg,.txt';
 // Every attached log source except VS captures, which are parts of a VSX box
 const logSources = (e) => (e.attachments || []).filter((a) => a.kind !== 'vs');
 
@@ -116,7 +116,7 @@ export function render(root, ctx) {
   // ---------- upload (one set of controls, placed by each layout) ----------
   const nick = h('input', { class: 'field', placeholder: 'Nickname', 'aria-label': 'Nickname' });
   const caseNo = h('input', { class: 'field', placeholder: 'Case #', 'aria-label': 'Case number' });
-  const fileInput = h('input', { type: 'file', class: 'hidden', accept: '.info,.cpinfo,.gz,.tgz,.tar,.zip,.log,.elg,.txt', multiple: true });
+  const fileInput = h('input', { type: 'file', class: 'hidden', multiple: true });
   const progress = h('div', { class: 'row hidden lib-progress' });
   const choose = h('button', { class: 'btn primary', type: 'button', onclick: () => fileInput.click() }, 'Choose file');
   fileInput.onchange = () => { uploadFiles([...fileInput.files]); fileInput.value = ''; };
@@ -133,13 +133,14 @@ export function render(root, ctx) {
     return d;
   };
   const dropText = () => [h('b', {}, 'Drop a cpinfo or a log collection here'), ' or click to choose a file ',
-    h('span', { class: 'mono muted', style: { fontSize: '12px' } }, '.info .cpinfo .info.gz .info.tar.gz .tgz .zip'),
+    h('span', { class: 'mono muted', style: { fontSize: '12px' } }, '.info .info.tar.gz, or any log file or archive'),
     h('div', { class: 'muted', style: { fontSize: '13px', marginTop: '3px' } }, "Files copied into the server's inbox/ folder are imported automatically.")];
 
   async function uploadFiles(files) {
     // one drop or file choice is one batch: every file gets the nickname and case number typed for it
     const fields = { nickname: nick.value, case_number: caseNo.value };
     let failed = false;
+    let added = 0;
     // with a case number, log collections join the case's entry: send the cpinfos first so they have one to join
     const isCpinfo = (f) => /\.(info|cpinfo)(\.gz|\.tar\.gz|\.tgz)?$/i.test(f.name);
     files = fields.case_number.trim() ? [...files].sort((a, b) => isCpinfo(b) - isCpinfo(a)) : [...files];
@@ -152,9 +153,11 @@ export function render(root, ctx) {
         const r = await api.upload(f, fields, (p) => { bar.style.width = (p * 100).toFixed(0) + '%'; });
         label.textContent = r.joined ? `${f.name}: logs added to ${r.nickname || r.filename} (case ${r.case_number}), re-indexing`
           : `${f.name}: uploaded, indexing`;
+        added++;
       } catch (e) { label.textContent = `${f.name}: ${e.message}`; failed = true; }
       await refresh();
     }
+    if (added) spin();
     if (!failed && nick.value === fields.nickname && caseNo.value === fields.case_number) { nick.value = ''; caseNo.value = ''; }
     setTimeout(() => progress.classList.add('hidden'), 3000);
   }
@@ -183,12 +186,16 @@ export function render(root, ctx) {
     h('button', { class: 'btn small', type: 'button', onclick: stop(() => remove(m.e)) }, 'Delete'),
   ].filter(Boolean);
   const attachLogs = (m) => {
-    const pick = h('input', { type: 'file', accept: LOGS_ACCEPT, multiple: true });
+    const pick = h('input', { type: 'file', multiple: true })   // any file: the server unpacks archives, keeps text, skips binaries;
     pick.onchange = async () => {
       const fs = [...pick.files];
       if (!fs.length) return;
       toast(fs.length === 1 ? `Adding ${fs[0].name}; the entry re-indexes.` : `Adding ${fs.length} files; the entry re-indexes once.`);
-      try { const bad = await api.attachAll(m.id, fs); if (bad.length) toast('Not added: ' + bad.join('; ')); } catch (err) { toast(err.message); }
+      try {
+        const bad = await api.attachAll(m.id, fs);
+        if (bad.length) toast('Not added: ' + bad.join('; '));
+        if (bad.length < fs.length) spin();
+      } catch (err) { toast(err.message); }
       refresh();
     };
     pick.click();

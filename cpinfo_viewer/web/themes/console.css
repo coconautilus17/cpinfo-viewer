@@ -2,8 +2,6 @@
 [data-theme="console"] { --font-ui: "JetBrains Mono", ui-monospace, monospace; --font-mono: "JetBrains Mono", ui-monospace, monospace; --radius: 0; --row: 20px; }
 [data-theme="console"] body { font-size: 13px; }
 [data-theme="console"] .top { background: var(--bar); color: var(--bar-ink); border: 0; height: 30px; font-size: 12.5px; }
-[data-theme="console"] .glyph { display: none; }
-[data-theme="console"] .brand::before { content: "> "; color: var(--acc); }
 [data-theme="console"] .nav a { color: color-mix(in srgb, var(--bar-ink) 65%, var(--bar)); padding: 6px 4px; }
 [data-theme="console"] .nav a.on { color: var(--bar-ink); box-shadow: none; }
 [data-theme="console"] .nav a.on::before { content: "["; } [data-theme="console"] .nav a.on::after { content: "]"; }

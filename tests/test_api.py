@@ -42,12 +42,20 @@ def _sid(client, eid, name):
 
 
 def test_health(client):
-    assert client.get("/api/health").json() == {"ok": True, "builtin": "starter", "storage": [], "incidents": []}
+    from cpinfo_viewer.app import _app_version
+    assert client.get("/api/health").json() == {"ok": True, "builtin": "starter", "storage": [], "incidents": [],
+                                                "version": _app_version()}
 
 
 def test_index_html_served(client):
     r = client.get("/")
-    assert r.status_code == 200 and "cpinfo-viewer" in r.text
+    assert r.status_code == 200 and "<title>cpinfo-owl</title>" in r.text
+    assert 'href="/favicon.ico"' in r.text and 'href="/icon.svg"' in r.text
+
+
+def test_icons_served(client):
+    assert client.get("/favicon.ico").content[:4] == b"\x00\x00\x01\x00"
+    assert client.get("/icon.svg").text.lstrip().startswith("<svg")
 
 
 def test_upload_then_tree_lines_search(client, modern_gz):
@@ -184,7 +192,7 @@ def test_share_endpoints(client, modern_info):
     got = client.get(f"/api/shares/{code}").json()
     assert got["entry"] == e["id"] and got["state"]["highlight"] == [5, 6] and got["entry_exists"] is True
     page = client.get(f"/s/{code}")
-    assert page.status_code == 200 and "cpinfo-viewer" in page.text
+    assert page.status_code == 200 and "cpinfo-owl" in page.text
     client.delete(f"/api/entries/{e['id']}")
     assert client.get(f"/api/shares/{code}").json()["entry_exists"] is False
     assert client.get("/api/shares/zzzzzzzz").status_code == 404

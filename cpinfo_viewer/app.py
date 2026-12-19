@@ -209,12 +209,12 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/health")
     def health():
         """Liveness. builtin: where the default rules come from (checkpoint = DiagnosticsView XMLs, starter,
-        unreadable); storage: problems writing the data folder (empty when all is well); incidents: times in the
+        unreadable); version: the app's version; storage: problems writing the data folder (empty when all is well); incidents: times in the
         last 7 days the watchdog restarted a hung or crashed server (kind, time, back_at, requests running)."""
         # storage: problems writing the data folder (shown as a banner in the Library); empty when all is well
         # incidents: times the watchdog restarted a hung or crashed server (shown once as a pop-up in each browser)
         return {"ok": True, "builtin": profiles().builtin_source(), "storage": storage.check(settings.data_dir),
-                "incidents": watchdog.incidents(settings.data_dir)}
+                "incidents": watchdog.incidents(settings.data_dir), "version": _app_version()}
 
     @app.get("/api/usage")
     def usage():
@@ -258,8 +258,8 @@ def create_app(settings: Settings) -> FastAPI:
         "description": "The file's bytes as the raw body (not multipart)"}})
     async def upload(request: Request, filename: str, nickname: str = "", case_number: str = "", note: str = ""):
         """Add a cpinfo: send the file's bytes as the raw body (Content-Type application/octet-stream) with filename
-        in the query. Accepts .info, .cpinfo, .info.gz, .info.tar.gz and CPView databases; any other tar, zip, gz or text
-        file becomes a log collection entry (kind collection). A log collection sent with a case_number that already
+        in the query. Accepts .info, .cpinfo, .info.gz, .info.tar.gz and CPView databases; any other file (a tar, zip, gz, bz2 or xz archive, or a plain text
+        file) becomes a log collection entry (kind collection). A log collection sent with a case_number that already
         has an entry joins that entry instead (as if added with POST .../attachments): the entry of the same host
         when the case has several, else its newest cpinfo; the answer is that entry, with "joined": true. Answers at
         once with status indexing; poll GET /api/entries/{eid} until status is ready (browsing) and

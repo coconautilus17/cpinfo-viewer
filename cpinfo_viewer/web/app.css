@@ -54,7 +54,22 @@ mark { background: var(--acc); color: var(--acc-ink); padding: 0 1px; border-rad
 .top > * { flex: none; }
 .top .entry-label { flex: 0 1 auto; }
 .brand { display: flex; gap: 9px; align-items: center; font-weight: 600; font-size: 15px; text-decoration: none; }
-.glyph { width: 15px; height: 15px; background: var(--ink); box-shadow: inset -6px -6px 0 var(--acc); flex: none; }
+.owl { width: 24px; height: 24px; flex: none; display: inline-block; }
+.owl svg { width: 100%; height: 100%; display: block; }
+/* the wink: the right eye (owl-right-eye in the inline icon) closes and opens */
+.owl #owl-right-eye { transform-box: fill-box; transform-origin: center; }
+.owl.wink #owl-right-eye { animation: owl-wink 460ms ease-in-out; }
+@keyframes owl-wink { 0% { transform: scaleY(1); } 30%, 62% { transform: scaleY(.07); } 100% { transform: scaleY(1); } }
+/* the spin when a file is added: the head turns once and both eyes blink twice on the way round */
+.owl svg { transform-origin: 50% 50%; }
+.owl.spin svg { animation: owl-spin 950ms cubic-bezier(.45, .05, .3, 1); }
+@keyframes owl-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+.owl .owl-eye { transform-box: fill-box; transform-origin: center; }
+.owl.spin .owl-eye { animation: owl-blink 950ms ease-in-out; }
+@keyframes owl-blink { 0%, 14% { transform: scaleY(1); } 24%, 34% { transform: scaleY(.07); } 44%, 56% { transform: scaleY(1); }
+  66%, 76% { transform: scaleY(.07); } 86%, 100% { transform: scaleY(1); } }
+@media (prefers-reduced-motion: reduce) { .owl.wink #owl-right-eye, .owl.spin svg, .owl.spin .owl-eye { animation: none; } }
+.app-ver { font-size: 11.5px; color: var(--muted); opacity: .75; white-space: nowrap; margin-right: 4px; }
 .nav a { text-decoration: none; padding: 13px 4px; margin: 0 4px; color: var(--muted); }
 .nav a.on { color: var(--ink); font-weight: 600; box-shadow: inset 0 -3px 0 var(--acc); }
 .top .spacer { flex: 1; }

@@ -7,9 +7,11 @@ of the same log (same host, directory and base name) is dropped. Everything here
 originals."""
 from __future__ import annotations
 
+import bz2
 import gzip
 import hashlib
 import json
+import lzma
 import re
 import shutil
 import stat
@@ -31,7 +33,11 @@ SME_ROOT = "/SmartEventCollectLogs"
 NESTED_MAX = 300 * 1024 * 1024
 MAX_MEMBERS = 50_000
 MAX_DEPTH = 3
-ARCHIVE = re.compile(r"\.(tar|tgz|tar\.gz|zip|gz)$", re.I)
+ARCHIVE = re.compile(r"\.(tar|tgz|tbz2?|txz|tar\.(gz|bz2|xz)|zip|gz|bz2|xz)$", re.I)
+STREAMS = {"gzip": gzip.open, "bzip2": bz2.open, "xz": lzma.open}      # one compressed file, or a compressed tar
+STREAM_ERRORS = (OSError, EOFError, zlib.error, lzma.LZMAError)
+COMPRESSED_TAR = re.compile(r"\.(tgz|tbz2?|txz|tar\.(gz|bz2|xz))$", re.I)
+UNSUPPORTED = {"7z": "7-Zip", "rar": "RAR"}
 NESTED_SKIP = re.compile(r"(^|/)(upgrade-export[^/]*|migrate-export[^/]*|[^/]*_backup[^/]*\.tgz|my_trans\.tgz)$", re.I)
 PEEK_MEMBERS = 500
 
@@ -71,6 +77,14 @@ def _magic(p: Path) -> str:
         head = f.read(512)
     if head[:2] == b"\x1f\x8b":
         return "gzip"
+    if head[:3] == b"BZh":
+        return "bzip2"
+    if head[:6] == b"\xfd7zXZ\x00":
+        return "xz"
+    if head[:6] == b"7z\xbc\xaf\x27\x1c":
+        return "7z"
+    if head[:4] == b"Rar!":
+        return "rar"
     if head[:4] == b"PK\x03\x04":
         return "zip"
     if head[257:262] == b"ustar":
@@ -85,9 +99,9 @@ def member_names(p: Path, limit: int = PEEK_MEMBERS) -> list[str]:
         if kind == "zip":
             with zipfile.ZipFile(p) as z:
                 return [_norm(n) for n in z.namelist()[:limit]]
-        if kind == "gzip" and not _gz_is_tar(p):
+        if _single(p, kind) or kind in UNSUPPORTED:
             return []
-        if kind in ("gzip", "tar"):
+        if kind == "tar" or kind in STREAMS:
             out = []
             with tarfile.open(p, "r:*") as tf:
                 for m in tf:
@@ -109,13 +123,16 @@ def member_names(p: Path, limit: int = PEEK_MEMBERS) -> list[str]:
     return []
 
 
-def _gz_is_tar(p: Path) -> bool:
-    try:
-        with gzip.open(p, "rb") as f:
-            head = f.read(512)
-        return head[257:262] == b"ustar"
-    except (OSError, EOFError, zlib.error):
+def _single(p: Path, kind: str) -> bool:
+    """A gzip, bzip2 or xz file that holds one plain file rather than a tar."""
+    if kind not in STREAMS:
         return False
+    try:
+        with STREAMS[kind](p, "rb") as f:
+            head = f.read(512)
+        return head[257:262] != b"ustar"
+    except STREAM_ERRORS:
+        return True
 
 
 CPINFO_MEMBER = re.compile(r"\.(info|cpinfo)$", re.I)
@@ -132,14 +149,16 @@ def is_log_collection(p: Path) -> bool:
             return False
     if kind == "zip":
         return True
-    if kind == "file" or (kind == "gzip" and not _gz_is_tar(p)):
+    if kind in UNSUPPORTED:
+        return True              # the log path explains why it cannot be unpacked
+    if kind == "file" or _single(p, kind):
         try:
-            if kind == "gzip":
-                with gzip.open(p, "rb") as g:
+            if kind in STREAMS:
+                with STREAMS[kind](p, "rb") as g:
                     head = g.read(64 * 1024)
             else:
                 head = _head(p)
-        except (OSError, EOFError, zlib.error):
+        except STREAM_ERRORS:
             return True
         return CPINFO_BANNER not in head
     try:
@@ -230,12 +249,18 @@ def unpack_source(archive: Path, dest: Path, filename: str, max_ratio: int, nest
     out = Unpacked()
     dest.mkdir(parents=True, exist_ok=True)
     kind = _magic(archive)
-    if kind == "file" or (kind == "gzip" and not _gz_is_tar(archive)):
+    if kind in UNSUPPORTED:
+        raise FormatError(f"{UNSUPPORTED[kind]} archives cannot be unpacked here: repack the files as .zip, .tar.gz "
+                          "or .tgz, or add them one by one.")
+    if kind == "file" or _single(archive, kind):
         name = _safe(PurePosixPath(filename.replace("\\", "/")).name) or PurePosixPath("upload")
-        if kind == "gzip":
-            name = PurePosixPath(re.sub(r"\.gz$", "", name.name, flags=re.I) or "upload")
-            with gzip.open(archive, "rb") as fi:
-                _copy(fi, dest / name.name, budget)
+        if kind in STREAMS:
+            name = PurePosixPath(re.sub(r"\.(gz|bz2|xz)$", "", name.name, flags=re.I) or "upload")
+            try:
+                with STREAMS[kind](archive, "rb") as fi:
+                    _copy(fi, dest / name.name, budget)
+            except STREAM_ERRORS as e:
+                raise FormatError(f"The compressed file is truncated or corrupt ({e}).") from e
         else:
             with open(archive, "rb") as fi:
                 _copy(fi, dest / name.name, budget)
@@ -284,7 +309,7 @@ def _extract(archive: Path, dest: Path, kind: str, depth: int, budget: _Budget, 
                 _copy(fi, dest.joinpath(*rel.parts), budget)
                 out.newest = max(out.newest, float(m.mtime or 0))
                 _after(dest.joinpath(*rel.parts), where / rel, depth, budget, out, nested_max)
-    except (tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error) as e:
+    except (tarfile.TarError, zipfile.BadZipFile, EOFError, zlib.error, lzma.LZMAError) as e:
         raise FormatError(f"The archive is truncated or corrupt ({e}).") from e
 
 
@@ -295,16 +320,15 @@ def _after(dst: Path, rel: PurePosixPath, depth: int, budget: _Budget, out: Unpa
         out.files.append(dst)
         return
     kind = _magic(dst)
-    if kind == "file":
+    if kind == "file" or kind in UNSUPPORTED:
         out.files.append(dst)
         return
-    single_gz = kind == "gzip" and not _gz_is_tar(dst)
-    if single_gz and not re.search(r"\.(tgz|tar\.gz)$", name, re.I):
-        target = dst.with_name(re.sub(r"\.gz$", "", name, flags=re.I))
+    if _single(dst, kind) and not COMPRESSED_TAR.search(name):
+        target = dst.with_name(re.sub(r"\.(gz|bz2|xz)$", "", name, flags=re.I))
         try:
-            with gzip.open(dst, "rb") as fi:
+            with STREAMS[kind](dst, "rb") as fi:
                 _copy(fi, target, budget)
-        except (OSError, EOFError, zlib.error):
+        except STREAM_ERRORS:
             target.unlink(missing_ok=True)
             out.files.append(dst)
             return

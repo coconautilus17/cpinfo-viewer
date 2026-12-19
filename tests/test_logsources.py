@@ -229,3 +229,49 @@ def test_hostless_source_takes_the_host_it_shares_files_with(tmp_path, S):
     assert "/opt/CPSharedObjects/log/sho.elg" in secs                 # real path: the main host's
     assert recs[1]["host"] == "mgmt-test-1" and recs[1]["host_inferred"] and recs[1]["dupes"] == 1
     assert "inferred" in info.read_text()
+
+
+def _tar(path: Path, mode: str, files: dict[str, bytes]) -> Path:
+    with tarfile.open(path, mode) as tf:
+        for name, data in files.items():
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+    return path
+
+
+def test_bzip2_and_xz_archives_and_single_files(tmp_path):
+    import bz2
+    import lzma
+    for ext, mode in (("tar.bz2", "w:bz2"), ("tbz2", "w:bz2"), ("tar.xz", "w:xz"), ("txz", "w:xz")):
+        p = _tar(tmp_path / f"logs.{ext}", mode, {"var/log/messages": b"Dec 19 10:00:00 gw kernel: up\n"})
+        assert names(p) == ["var/log/messages"], ext
+        up = L.unpack_source(p, tmp_path / ext, p.name, 50)
+        assert [f.relative_to(tmp_path / ext).as_posix() for f in up.files] == ["var/log/messages"], ext
+    for ext, pack in (("bz2", bz2.compress), ("xz", lzma.compress)):
+        p = tmp_path / f"fwd.elg.{ext}"
+        p.write_bytes(pack(b"[fwd 1]@gw[19 Dec 10:00:00] started\n"))
+        up = L.unpack_source(p, tmp_path / f"s{ext}", p.name, 50)
+        assert [f.name for f in up.files] == ["fwd.elg"] and up.files[0].read_bytes().startswith(b"[fwd 1]")
+    # inside a tar too: a rotated log compressed on its own
+    p = _tar(tmp_path / "rot.tgz", "w:gz", {"log/messages.2.bz2": bz2.compress(b"Dec 18 old line\n")})
+    up = L.unpack_source(p, tmp_path / "rot", p.name, 50)
+    assert [f.relative_to(tmp_path / "rot").as_posix() for f in up.files] == ["log/messages.2"]
+
+
+def test_7z_and_rar_are_refused_with_a_clear_message(tmp_path, S):
+    for name, head in (("logs.7z", b"7z\xbc\xaf\x27\x1c\x00\x04"), ("logs.rar", b"Rar!\x1a\x07\x01\x00")):
+        p = tmp_path / name
+        p.write_bytes(head + b"\x00" * 600)
+        with pytest.raises(FormatError, match="repack"):
+            L.store(tmp_path / ("e" + name), 1, name, p, S)
+
+
+def test_any_text_file_is_a_source(tmp_path, S):
+    """Not only known archives: a rotated log, a csv or a file without an extension is added as it is."""
+    for name in ("messages.1", "conns.csv", "fwd", "debug.out"):
+        p = tmp_path / name
+        p.write_bytes(b"Dec 19 10:00:00 gw something happened\n")
+        L.store(tmp_path / ("e_" + name.replace(".", "_")), 1, name, p, S)
+        stored = [q.name for q in (tmp_path / ("e_" + name.replace(".", "_"))).rglob("*") if q.is_file()]
+        assert name in stored, (name, stored)

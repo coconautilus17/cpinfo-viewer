@@ -9,6 +9,7 @@ import { policyView } from './policy.js';
 import { renderTopology } from './topology.js';
 import { inScope, inPart, pruneTree, idRanges } from './scope.js';
 import { splitPane } from './split.js';
+import { spin } from './owl.js';
 
 let S = null;           // viewer state for the open entry
 let textView = null;
@@ -737,7 +738,7 @@ function sourceTip(a) {
 
 function attachLogs() {
   const s = S;
-  const pick = h('input', { type: 'file', accept: '.tgz,.tar,.gz,.zip,.log,.elg,.txt', multiple: true });
+  const pick = h('input', { type: 'file', multiple: true });
   pick.onchange = async () => {
     const fs = [...pick.files];
     if (!fs.length) return;
@@ -746,6 +747,7 @@ function attachLogs() {
     try { bad = await api.attachAll(s.id, fs); } catch (e) { toast(e.message); return; }
     if (bad.length) toast('Not added: ' + bad.join('; '));
     if (bad.length === fs.length) return;
+    spin();
     reopenWhenReady(s);
   };
   pick.click();

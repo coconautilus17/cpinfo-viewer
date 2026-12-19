@@ -170,7 +170,7 @@ on their own.
 - **Log collections**: **Add logs** to a cpinfo, or upload one on its own (a **Logs only** entry; with a case number
   that already has an entry, it is added to that entry instead): SmartEventCollectLogs
   (under `/SmartEventCollectLogs/`), `api status -s`, the CPUSE Deployment Agent logs, `cpm_doctor`, `sho_debug.sh`,
-  the CloudGuard Controller logs, or any tar, zip, gz or text file. Files of the entry's own machine keep their real
+  the CloudGuard Controller logs, or any other log: a plain file of any name, or a tar, zip, gz, bz2 or xz archive. Files of the entry's own machine keep their real
   paths, another machine's go under `/hosts/<host>/`. A file the entry already has (the same bytes, or a log that is
   a run of lines of a longer copy) is not added twice; a `Source <n>` section lists what each collection added and
   left out.

@@ -89,7 +89,7 @@ const SECTIONS = [
     h('ul', {},
       h('li', {}, code('SmartEventCollectLogs'), ' (', code('AllSmartEvent.out.tgz'), '): under ', code('/SmartEventCollectLogs/'), ' (', code('/SmartEventCollectLogs/2/'), ' for a second one). Run it once; on an MDS it covers every domain.'),
       h('li', {}, code('api status -s <comment>'), ' (', code('<date>_api_data_<comment>.tgz'), ' in ', code('$MDS_FWDIR/log'), '), the CPUSE Deployment Agent logs (', code('da_cli collect_logs'), '), ', code('cpm_doctor'), ' reports, ', code('sho_debug.sh'), ' and the CloudGuard Controller logs (', code('cgcontroller_info.sh'), ').'),
-      h('li', {}, 'Anything else: a tar, tar.gz, zip, gz or plain text file.')),
+      h('li', {}, 'Anything else: a log file of any name (', code('messages.1'), ', ', code('fwd.elg'), ', a ', code('.csv'), ' or a file with no extension), or a tar, tar.gz, tar.bz2, tar.xz, zip, gz, bz2 or xz archive. Archives are unpacked, archives inside them too; text files are kept and binary files skipped. 7-Zip and RAR cannot be unpacked: repack them as zip or tar.gz.')),
     h('p', {}, 'Where the files go:'),
     h('ul', {},
       h('li', {}, 'Files of the entry\'s own machine keep their real paths. The machine comes from the host name in ', code('.elg'), ' lines or in ', code('/var/log/messages'), '; a collection that names no host takes the host of the files it shares with another source.'),

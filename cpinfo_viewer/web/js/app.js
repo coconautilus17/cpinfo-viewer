@@ -7,6 +7,7 @@ import * as categories from './categories.js';
 import * as howto from './howto.js';
 import * as apidoc from './apidoc.js';
 import { watchIncidents } from './incidents.js';
+import { mountOwl, wink, spin } from './owl.js';
 
 const SCHEMES = [['paper', 'Paper'], ['cobalt', 'Cobalt'], ['classic', 'Classic'], ['phosphor', 'Phosphor'],
   ['blueprint', 'Blueprint'], ['swiss', 'Swiss'], ['solar', 'Solar'], ['graphite', 'Graphite']];
@@ -63,6 +64,7 @@ export async function refreshProfiles(select) {
 }
 
 function route() {
+  const before = current;
   if (current && current.destroy) current.destroy();
   app.textContent = '';
   ctx.setEntryLabel('');
@@ -78,6 +80,7 @@ function route() {
     const id = page === 'entry' ? arg : prefs.get().lastEntry;
     if (!id) { location.hash = '#/library'; return; }
     current = viewer;
+    if (before !== viewer) wink();       // the owl winks as the Viewer opens
     viewer.render(app, ctx, id, null);
   } else if (page === 'categories') {
     current = categories;
@@ -113,6 +116,18 @@ setupPrefs();
 // and every page loads rules for ctx.profile.
 try { await refreshProfiles(); } catch { /* server unreachable: the page shows its own error */ }
 watchMotion(app);
+mountOwl(document.querySelector('.brand .owl'));
+// The owl (and the name) spin and go to the Library; no reload of the Library when it is already showing
+document.querySelector('.brand').addEventListener('click', (e) => {
+  e.preventDefault();
+  spin();
+  if (location.pathname !== '/') location.href = '/#/library';          // a shared view's /s/<code> page
+  else if (current !== library) location.hash = '#/library';
+});
+api.health().then((h) => {
+  const v = document.getElementById('app-ver');
+  if (v && h.version) v.textContent = `v${h.version} · © Tamir Balva`;
+}).catch(() => {});
 window.addEventListener('hashchange', route);
 route();
 watchIncidents();

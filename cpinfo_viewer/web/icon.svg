@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1254 1254" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">cpinfo-owl</title>
+  <defs>
+    <linearGradient id="ink" x2="0" y2="1">
+      <stop stop-color="#191d29"/>
+      <stop offset="1" stop-color="#121622"/>
+    </linearGradient>
+    <linearGradient id="paper" x2="0" y2="1">
+      <stop stop-color="#ffefd7"/>
+      <stop offset=".55" stop-color="#fff6e8"/>
+      <stop offset="1" stop-color="#fff2df"/>
+    </linearGradient>
+    <linearGradient id="crease" x1=".12" y1=".65" x2=".75" y2=".15">
+      <stop stop-color="#ffeed5"/>
+      <stop offset=".56" stop-color="#f1e5d3"/>
+      <stop offset=".84" stop-color="#c7b9a5"/>
+      <stop offset="1" stop-color="#af9f8d"/>
+    </linearGradient>
+    <linearGradient id="underside" x1="0" y1=".75" x2="1" y2=".15">
+      <stop stop-color="#bec4ca"/>
+      <stop offset="1" stop-color="#848c96"/>
+    </linearGradient>
+    <linearGradient id="orange" x2="0" y2="1">
+      <stop stop-color="#ff6700"/>
+      <stop offset="1" stop-color="#ff7604"/>
+    </linearGradient>
+    <g id="owl-eye">
+      <circle cx="360" cy="595" r="158" fill="url(#orange)"/>
+      <circle cx="380" cy="593" r="79" fill="#151925"/>
+      <circle cx="355" cy="554" r="21" fill="#fff6e8"/>
+    </g>
+    <g id="fold">
+      <path fill="url(#crease)" d="M113 378Q130 279 153 214Q162 188 181 190L283 308L118 402Q106 398 113 378Z"/>
+      <path fill="url(#underside)" d="M116 401L259 301L304 359C243 370 177 393 132 402Q122 404 116 401Z"/>
+    </g>
+    <g id="page">
+      <path fill="url(#paper)" d="M136 771C168 794 245 813 605 961Q627 970 649 961C1009 813 1086 794 1118 771V822C1118 850 1100 859 1071 871L650 1036Q627 1045 604 1036L183 871C154 859 136 850 136 822Z"/>
+      <path fill="#b2bec5" d="M1118 771V822C1118 850 1100 859 1071 871L946 920Z"/>
+    </g>
+  </defs>
+  <g transform="translate(0 -35)">
+    <path id="silhouette" fill="url(#ink)" d="M627 190C462 190 417 205 349 188C265 166 188 124 136 104C101 91 74 114 80 154C98 279 126 341 95 410C36 541 30 698 96 762V899C96 993 142 1023 211 1052L591 1216Q627 1232 663 1216L1043 1052C1112 1023 1158 993 1158 899V762C1224 698 1218 541 1159 410C1128 341 1156 279 1174 154C1180 114 1153 91 1118 104C1066 124 989 166 905 188C837 205 792 190 627 190Z"/>
+    <use xlink:href="#page"/>
+    <use xlink:href="#page" transform="translate(0 893) scale(1 1.05) translate(0 -771)"/>
+    <use xlink:href="#owl-eye"/>
+    <g id="right-eye">
+      <circle cx="894" cy="595" r="158" fill="url(#orange)"/>
+      <circle cx="874" cy="593" r="79" fill="#151925"/>
+      <circle cx="849" cy="554" r="21" fill="#fff6e8"/>
+    </g>
+    <use xlink:href="#fold"/>
+    <use xlink:href="#fold" transform="translate(1254 0) scale(-1 1)"/>
+    <path id="brow" fill="url(#paper)" d="M159 201Q172 176 209 193C325 244 495 364 624 470Q627 472 630 470C759 364 929 244 1045 193Q1082 176 1095 201Q1086 187 1071 206L951 359C875 418 737 518 627 625C517 518 379 418 303 359L183 206Q168 187 159 201Z"/>
+    <path id="beak" fill="#ff8907" d="M627 628L696 674Q707 681 699 693L632 792Q627 799 622 792L555 693Q547 681 558 674Z"/>
+    <path fill="#eb5a00" d="M627 628L696 674Q707 681 699 693L632 792Q630 795 627 795Z"/>
+  </g>
+</svg>
+
