@@ -587,7 +587,7 @@ def create_app(settings: Settings) -> FastAPI:
         profiles().rename(name, body.name)
         return {"name": body.name}
 
-    @app.get("/api/profiles/{name}/categories/{category}")
+    @app.get("/api/profiles/{name}/categories/{category:path}")
     def get_category(name: str, category: str):
         """One category in a profile: `effective` is what applies (built-in plus override), `override` is what
         the profile itself stores (null: the built-in category as is)."""
@@ -598,7 +598,7 @@ def create_app(settings: Settings) -> FastAPI:
         return {"profile": name, "version": profiles().version(name) if name != DEFAULT else 0,
                 "effective": asdict(eff) if eff else None, "override": asdict(ov) if ov else None}
 
-    @app.put("/api/profiles/{name}/categories/{category}")
+    @app.put("/api/profiles/{name}/categories/{category:path}")
     def put_category(name: str, category: str, cat: Category, base_version: int | None = None):
         """Create or change one category override. The path names the category being saved; a different
         `name` in the body renames it. replace: true replaces a built-in category of that name (false adds to
@@ -606,7 +606,7 @@ def create_app(settings: Settings) -> FastAPI:
         v = profiles().put_category(name, cat, replaces=category, base_version=base_version)
         return {"profile": name, "category": cat.name, "version": v}
 
-    @app.delete("/api/profiles/{name}/categories/{category}")
+    @app.delete("/api/profiles/{name}/categories/{category:path}")
     def delete_category(name: str, category: str, base_version: int | None = None):
         """Remove a category override (a built-in category of the same name shows as built in again; to hide a
         built-in one, PUT it with hidden: true). Returns the profile's new version."""
@@ -618,7 +618,7 @@ def create_app(settings: Settings) -> FastAPI:
         profiles().delete(name)
         return Response(status_code=204)
 
-    @app.get("/api/profiles/{name}/cpview/{section}")
+    @app.get("/api/profiles/{name}/cpview/{section:path}")
     def get_cpview_section(name: str, section: str):
         """One user-defined CPView section of a profile: a named set of charts (series)."""
         sec = next((c for c in profiles().overrides(name).cpview if c.name == section), None)
@@ -626,7 +626,7 @@ def create_app(settings: Settings) -> FastAPI:
             raise KeyError(f"No user-defined CPView section named {section!r} in profile {name!r}")
         return {"profile": name, "version": profiles().version(name) if name != DEFAULT else 0, "section": asdict(sec)}
 
-    @app.put("/api/profiles/{name}/cpview/{section}")
+    @app.put("/api/profiles/{name}/cpview/{section:path}")
     def put_cpview_section(name: str, section: str, body: CpvCategory, base_version: int | None = None):
         """Create or change a user-defined CPView section: a name and its charts. Each series is a table and a
         y column (x is Timestamp), optionally split per identifier column (per core, per interface). The path
@@ -635,7 +635,7 @@ def create_app(settings: Settings) -> FastAPI:
         v = profiles().put_cpview_section(name, body, replaces=section, base_version=base_version)
         return {"profile": name, "section": body.name, "version": v}
 
-    @app.delete("/api/profiles/{name}/cpview/{section}")
+    @app.delete("/api/profiles/{name}/cpview/{section:path}")
     def delete_cpview_section(name: str, section: str, base_version: int | None = None):
         """Remove a user-defined CPView section. Returns the profile's new version."""
         return {"profile": name, "version": profiles().delete_cpview_section(name, section, base_version)}

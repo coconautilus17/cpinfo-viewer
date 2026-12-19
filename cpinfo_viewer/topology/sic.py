@@ -59,8 +59,10 @@ def _object_checks(m: Machine, ctx: SicContext) -> bool:
             _add(m, 1, "note", f"Stale SIC error code {code} on the object: SIC worked after it was recorded "
                  f"({E.describe(ev)})" + tail, ev.source)
         else:
+            before = E.last_worked(ctx.events, m.id)
+            seen = (f"; SIC last worked {E.describe(before)}, before the object last changed" if before else "")
             _add(m, 1, "warn", f"SIC error code {code} recorded on the object (its last SIC operation; no later log "
-                 "evidence either way)" + tail, m.source)
+                 "evidence either way" + seen + ")" + tail, m.source)
     if state == "uninitialized" and not name:                                         # 2
         if m.third_party:
             return False
@@ -95,7 +97,8 @@ def check(machines: list[Machine], links: list[Link], ctx: SicContext) -> list[M
         org = dn_org(name)                                                            # 4
         if ctx.own_ca and not m.is_global and org not in {ctx.own_ca, ctx.mds_ca}:   # Global objects: MDS CA
             _add(m, 4, "error", f"SIC name {name} is not from this management's CA (O={ctx.own_ca})", m.source)
-        if ctx.session is not None and m.roles[0] != "primary_management" and state == "communicating":   # 5, cert
+        worked = m.sic.get("evidence", {}).get("kind") in ("ok", "reply", "state")   # SIC proven after the last change
+        if ctx.session is not None and m.roles[0] != "primary_management" and state == "communicating" and not worked:   # 5, cert
             rec = next((r for r in ctx.session if same_dn(r, name)), None)
             m.sic["session_cert"] = rec
             if rec is None:      # a cache, so absence is a warning: no recent session with that certificate name
@@ -130,12 +133,13 @@ def check(machines: list[Machine], links: list[Link], ctx: SicContext) -> list[M
             _add(cluster, 7, "warn", "The objects make this machine a cluster member, but cphaprob says it is not "
                  "configured as a cluster", src)
         else:
-            seen = {x["name"]: x for x in cs.get("members", [])}
+            seen = {x["name"].lower(): x for x in cs.get("members", [])}      # names compare case-insensitively
             for mid in cluster.members:
-                if mid in by and mid in seen:
-                    by[mid].state = seen[mid]["state"]
-            only_obj = sorted(set(cluster.members) - set(seen))
-            only_ha = sorted(set(seen) - set(cluster.members))
+                if mid in by and mid.lower() in seen:
+                    by[mid].state = seen[mid.lower()]["state"]
+            mine = {mid.lower() for mid in cluster.members}
+            only_obj = sorted(mid for mid in cluster.members if mid.lower() not in seen)
+            only_ha = sorted(x["name"] for k, x in seen.items() if k not in mine)
             if only_obj or only_ha:
                 parts = ([f"not in cphaprob: {', '.join(only_obj)}"] if only_obj else []) + \
                         ([f"only in cphaprob: {', '.join(only_ha)}"] if only_ha else [])

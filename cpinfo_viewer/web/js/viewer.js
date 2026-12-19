@@ -45,7 +45,7 @@ function drawStatus() {
     t ? `open: ${labelOf(t.sid)}` : null,
     s.domain === '' ? 'showing: MDS level' : s.domain ? `showing: domain ${s.domain}` : null,
     partName(s) ? `showing: ${partName(s)}` : null,
-    logSources(s).length ? `logs added: ${logSources(s).map((a) => a.title || a.kind).join(', ')}` : null,
+    logSources(s).length ? `${logSources(s).length} log source${logSources(s).length === 1 ? '' : 's'} added` : null,
     s.entry.search_status === 'building' ? 'search index building' : null].filter(Boolean).join('   |   '));
 }
 
@@ -688,11 +688,14 @@ function drawGeneralInfo() {
       s.giOpen ? h('button', { class: 'btn small' + (s.giEdit ? ' on' : ''), type: 'button', title: 'Choose which lines General info shows (saved in the current profile)', onclick: toggleGiEdit }, s.giEdit ? 'Done' : 'Lines') : null,
       h('button', { class: 'btn small', type: 'button', title: 'Add a log collection (SmartEventCollectLogs, api status -s, DA logs, cpm_doctor, sho_debug, CloudGuard Controller, or any tar, zip, gz or text file): its text files become searchable here. Files already here are not added twice.', onclick: attachLogs }, 'Add logs'),
       toggle));
+  // Added logs: one per line (kind, then its file), as a General info column when that is open, else under the head
   const srcs = logSources(s);
-  if (srcs.length) head.append(h('div', { class: 'row gi-attached' }, h('span', { class: 'muted' }, s.entry.kind === 'collection' ? 'Logs in this entry:' : 'Logs added:'),
-    srcs.map((a) => h('span', { class: 'chip', title: sourceTip(a) }, `${a.title || a.kind}: ${a.name}`,
-      a.n === 0 ? null : h('button', { class: 'btn link', type: 'button', 'aria-label': `Remove ${a.name}`, title: 'Remove these logs (the entry re-indexes)', onclick: () => detachLogs(a) }, 'x')))));
+  const logs = srcs.length ? h('div', { class: 'gi-col gi-logs' }, h('h3', {}, s.entry.kind === 'collection' ? 'Logs in this entry' : 'Logs added'),
+    srcs.map((a) => h('div', { class: 'gi-log', title: sourceTip(a) },
+      h('div', { class: 'gi-log-text' }, h('div', { class: 'gi-log-kind' }, a.title || a.kind), h('div', { class: 'gi-log-file' }, a.name)),
+      a.n === 0 ? null : h('button', { class: 'btn link gi-log-x', type: 'button', 'aria-label': `Remove ${a.name}`, title: 'Remove these logs (the entry re-indexes)', onclick: () => detachLogs(a) }, 'Remove')))) : null;
   const body = [];
+  if (logs && !s.giOpen) body.push(h('div', { class: 'gi-logs-solo' }, logs));
   if (s.giOpen) {
     const cols = h('div', { class: 'gi-cols' });
     const editing = s.giEdit && s.giAll;
@@ -702,6 +705,7 @@ function drawGeneralInfo() {
           editing ? giCheck(tab, k, hidden) : null, h('span', {}, k), h('i'), h('span', { class: 'v' }, v)))));
     }
     if (!cols.childElementCount) cols.append(h('div', { class: 'muted' }, 'The profile has no General Information rules that match this cpinfo.'));
+    if (logs) cols.append(logs);
     if (editing) body.push(h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '6px' } }, s.profReadonly
       ? `Profile ${s.ctx.profile} is read-only: pick global or your own profile to change which lines show.`
       : `Untick a line to hide it, tick it to show it again. Saved in profile ${s.ctx.profile} for every cpinfo.`));

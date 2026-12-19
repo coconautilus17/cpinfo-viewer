@@ -4,9 +4,9 @@
 [data-theme="workbench"] .top { grid-column: 1 / -1; height: 36px; background: var(--bg); border-bottom: 1px solid var(--soft); font-size: 12px; gap: 8px; }
 [data-theme="workbench"] .nav { display: none; }
 [data-theme="workbench"] .top select, [data-theme="workbench"] .top .btn { min-height: 24px; font-size: 12px; padding: 0 6px; }
-[data-theme="workbench"] #activity { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; background: var(--ink); grid-row: 2 / 3; }
-[data-theme="workbench"] #activity a { color: color-mix(in srgb, var(--bg) 60%, var(--ink)); text-decoration: none; font: 600 10px var(--font-mono); text-align: center; padding: 11px 0; }
-[data-theme="workbench"] #activity a:hover { color: var(--bg); }
+[data-theme="workbench"] #activity { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; background: var(--bar); grid-row: 2 / 3; }
+[data-theme="workbench"] #activity a { color: color-mix(in srgb, var(--bar-ink) 60%, var(--bar)); text-decoration: none; font: 600 10px var(--font-mono); text-align: center; padding: 11px 0; }
+[data-theme="workbench"] #activity a:hover { color: var(--bar-ink); }
 [data-theme="workbench"] #app { grid-row: 2 / 3; height: auto; }
 [data-theme="workbench"] #statusbar { display: flex; align-items: center; grid-column: 1 / -1; grid-row: 4; background: var(--acc); color: var(--acc-ink); font: 11.5px var(--font-mono); padding: 0 10px; white-space: pre; overflow: hidden; }
 [data-theme="workbench"] .viewer { grid-template-columns: var(--navw, clamp(200px, 22%, 380px)) 4px minmax(0, 1fr); }
@@ -28,3 +28,7 @@
 [data-theme="workbench"] .lead i { display: none; }
 [data-theme="workbench"] .lead { justify-content: space-between; padding: 1px 0; }
 [data-theme="workbench"] .tv-row .n { border-right: 0; }
+
+/* the bar keeps its dark look at night (night swaps ink to the light colour) */
+[data-theme="workbench"] { --bar: var(--ink); --bar-ink: var(--bg); }
+[data-theme="workbench"][data-mode="night"] { --bar: color-mix(in srgb, var(--bg) 55%, #000); --bar-ink: var(--ink); }

@@ -59,7 +59,7 @@ const mdsTitle = await ev(`document.querySelector('.tp-top b')?.textContent`);
 log('MDS level title', mdsTitle);
 if ((mdsTitle || '').includes(domain)) fail('topology did not go back to the MDS map');
 // attachments: header chip and library chip (when the entry has one)
-log('header attachments', await ev(`[...document.querySelectorAll('.gi-attached .chip')].map((c) => c.textContent)`));
+log('header attachments', await ev(`[...document.querySelectorAll('.gi-logs .gi-log')].map((c) => c.textContent)`));
 log('attach button', await ev(`!!${btn('Attach SmartEvent logs')}`));
 await cmd('Page.navigate', { url: `${base}/#/library` }); await sleep(1500);
 log('library chips', await ev(`[...document.querySelectorAll('.lib-sme')].map((c) => c.textContent + ' | ' + c.title)`));

@@ -29,9 +29,9 @@ await shot('library');
 
 await cmd('Page.navigate', { url: 'about:blank' }); await sleep(200);
 await cmd('Page.navigate', { url: `${base}/#/entry/${entry}` });
-for (let i = 0; i < 80 && !(await ev(`!!document.querySelector('.gi-attached')`)); i++) await sleep(250);
-const v = await ev(`({ chips: [...document.querySelectorAll('.gi-attached .chip')].map((c) => c.firstChild.textContent),
-  removes: document.querySelectorAll('.gi-attached .chip button').length, add: ${btns('Add logs')},
+for (let i = 0; i < 80 && !(await ev(`!!document.querySelector('.gi-logs')`)); i++) await sleep(250);
+const v = await ev(`({ chips: [...document.querySelectorAll('.gi-logs .gi-log')].map((c) => c.querySelector('.gi-log-text').textContent),
+  removes: document.querySelectorAll('.gi-logs .gi-log-x').length, add: ${btns('Add logs')},
   src: [...document.querySelectorAll('.nav .label, .tree .label, [class*=nav] span')].some((n) => n.textContent.startsWith('Source 2: CPUSE')) })`);
 log('viewer, cpinfo', v);
 if (v.chips.length !== 4 || v.removes !== 4 || v.add !== 1) fail('viewer source list');
@@ -39,12 +39,12 @@ await shot('viewer');
 
 await cmd('Page.navigate', { url: 'about:blank' }); await sleep(200);
 await cmd('Page.navigate', { url: `${base}/#/entry/${coll}` });
-for (let i = 0; i < 80 && !(await ev(`!!document.querySelector('.gi-attached')`)); i++) await sleep(250);
-const c = await ev(`({ chips: [...document.querySelectorAll('.gi-attached .chip')].map((c) => c.firstChild.textContent),
-  removes: document.querySelectorAll('.gi-attached .chip button').length, label: document.querySelector('.gi-attached .muted').textContent,
+for (let i = 0; i < 80 && !(await ev(`!!document.querySelector('.gi-logs')`)); i++) await sleep(250);
+const c = await ev(`({ chips: [...document.querySelectorAll('.gi-logs .gi-log')].map((c) => c.querySelector('.gi-log-text').textContent),
+  removes: document.querySelectorAll('.gi-logs .gi-log-x').length, label: document.querySelector('.gi-logs h3').textContent,
   host: document.querySelector('.gi-host').textContent })`);
 log('viewer, collection', c);
-if (c.chips.length !== 1 || c.removes !== 0 || c.label !== 'Logs in this entry:') fail('collection source list');
+if (c.chips.length !== 1 || c.removes !== 0 || c.label !== 'Logs in this entry') fail('collection source list');
 await shot('collection');
 log('page errors', errs);
 if (errs.length) fail('page errors');

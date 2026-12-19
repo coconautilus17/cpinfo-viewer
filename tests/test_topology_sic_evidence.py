@@ -120,3 +120,9 @@ def test_log_server_copy_findings_are_marked():
     m = run(kind="log_server")["lab-daip"]
     assert all(t.endswith("(from this log server's copy of the management database)")
                for _, t in lvl(m, 1) + lvl(m, 2))
+
+
+def test_warning_names_the_last_time_sic_worked_before_the_object_changed():
+    m = run(install="")["lab-gw"]           # replies on Dec 4-7 00:15, all before LastModified (Dec 7 10:56)
+    (level, text), = lvl(m, 1)
+    assert level == "warn" and "last worked" in text and "07/12/26 00:15:01" in text

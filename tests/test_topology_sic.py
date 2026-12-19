@@ -137,3 +137,39 @@ def test_clean_topo_has_no_errors():
     m, _ = run(MGMT, "management", this="sandbox-lab-gaia", ica=True)
     errors = [(mid, f["check"]) for mid, mm in m.items() for f in mm.findings if f["level"] == "error"]
     assert errors == []
+
+
+EV = "sandbox-lab-gaia_sicevidence_20261210"
+
+
+def _ev_run(session=None, rename=None):
+    from cpinfo_viewer.topology import evidence as E
+    machines, links = from_objects(parse_c(fx(EV, "objects")), "/x/objects_5_0.C")
+    primary = next(m for m in machines if m.roles[0] == "primary_management")
+    evs = list(E.events(fx(EV, "installpolicy"), "/i")) + list(E.events(fx(EV, "cpm"), "/c"))
+    if rename:
+        evs = [E.Event(e.when, rename(e.name), e.kind, e.detail, e.source) for e in evs]
+    check(machines, links, SicContext(kind="management", this=primary.id, registry=None, session=session,
+                                      cluster_state=None, own_ca=dn_org(primary.sic["name"]), mds_ca=None, events=evs,
+                                      sources={"session": "/l"}))
+    return {m.id: m for m in machines}
+
+
+def test_session_cache_gap_is_not_a_warning_when_the_logs_show_sic_working():
+    m = _ev_run(session=[])                  # nothing cached at all
+    assert m["lab-gw"].sic["evidence"]["kind"] == "ok"
+    assert not checks(m["lab-gw"], 5)        # a successful install after the object changed outweighs a cache gap
+
+
+def test_log_evidence_matches_object_names_case_insensitively():
+    m = _ev_run(rename=str.upper)            # the logs spell the names in another case
+    assert [f["level"] for f in checks(m["lab-gw"], 1)] == ["note"]
+
+
+def test_cluster_member_names_compare_case_insensitively():
+    st = S.cphaprob_state(fx(GW, "cphaprob"))
+    for x in st["members"]:
+        x["name"] = x["name"].upper()
+    m, _ = run(GW, "gateway", this="lab-gw", cluster=st)
+    assert not checks(m["lab-cluster"], 7)
+    assert m["lab-gw"].state == "STANDBY" and m["lab-gw2"].state == "ACTIVE"

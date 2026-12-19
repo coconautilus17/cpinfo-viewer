@@ -885,3 +885,15 @@ def test_upload_logs_with_case_joins_entry(client, modern_gz):
     assert r.status_code == 201 and r.json()["id"] == eid and r.json()["joined"] is True
     e = _wait_ready(client, eid)
     assert [a["n"] for a in e["attachments"]] == [1] and _hit_names(client, eid, "CASE_MARKER")
+
+
+def test_names_with_a_slash_can_be_read_saved_and_deleted(client):
+    # "Disk I/O": the client sends the slash as %2F, which the server decodes before routing
+    cat = {"name": "Disk I/O", "members": [{"name": "df"}], "replace": True}
+    assert client.put("/api/profiles/global/categories/Disk%20I%2FO", json=cat).status_code == 200
+    assert client.get("/api/profiles/global/categories/Disk%20I%2FO").json()["override"]["name"] == "Disk I/O"
+    assert client.delete("/api/profiles/global/categories/Disk%20I%2FO").status_code == 200
+    sec = {"name": "Disk I/O", "series": [{"name": "Reads", "table": "UM_STAT_UM_DISK", "axis_y": "reads"}]}
+    assert client.put("/api/profiles/global/cpview/Disk%20I%2FO", json=sec).status_code == 200
+    assert client.get("/api/profiles/global/cpview/Disk%20I%2FO").json()["section"]["name"] == "Disk I/O"
+    assert client.delete("/api/profiles/global/cpview/Disk%20I%2FO").status_code == 200

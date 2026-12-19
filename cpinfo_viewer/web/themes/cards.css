@@ -18,8 +18,12 @@
 [data-theme="cards"] .group { border: 0; color: var(--muted); font-weight: 700; padding-top: 12px; }
 [data-theme="cards"] .trow { border-radius: 10px; margin: 1px 8px; }
 [data-theme="cards"] .trow.sel { background: color-mix(in srgb, var(--acc) 18%, var(--panel)); color: var(--ink); }
-[data-theme="cards"] .trow input[type=checkbox] { order: 9; appearance: none; width: 30px; height: 18px; border-radius: 999px; background: var(--soft); position: relative; flex: none; cursor: pointer; transition: background .15s; }
-[data-theme="cards"] .trow input[type=checkbox]::before { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: var(--panel); transition: left .15s; box-shadow: 0 1px 2px color-mix(in srgb, var(--ink) 30%, transparent); }
+/* switches shaded like ThreeUI's Modern Toggle: an inset edge on the track, a lifted thumb, one soft easing */
+[data-theme="cards"] .trow input[type=checkbox] { order: 9; appearance: none; width: 30px; height: 18px; border-radius: 999px; background: var(--soft); position: relative; flex: none; cursor: pointer;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent); transition: background .4s cubic-bezier(.32,.72,0,1), box-shadow .4s ease; }
+[data-theme="cards"] .trow input[type=checkbox]::before { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 1px color-mix(in srgb, #000 12%, transparent), 0 4px 10px -3px color-mix(in srgb, #000 35%, transparent); transition: left .4s cubic-bezier(.32,.72,0,1); }
+[data-theme="cards"] .trow input[type=checkbox]:focus-visible { outline: 0; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--ink) 10%, transparent), 0 0 0 4px color-mix(in srgb, var(--acc) 32%, transparent); }
 [data-theme="cards"] .trow input[type=checkbox]:checked { background: var(--acc); }
 [data-theme="cards"] .trow input[type=checkbox]:checked::before { left: 14px; }
 [data-theme="cards"] .main-pane { gap: 12px; }

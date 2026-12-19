@@ -5,14 +5,14 @@
 [data-theme="studio"] body { font-size: 14px; }
 
 /* app bar */
-[data-theme="studio"] .top { background: var(--ink); color: var(--bg); border-bottom: 0; min-height: 60px; padding: 0 24px; gap: 16px; }
+[data-theme="studio"] .top { background: var(--bar); color: var(--bar-ink); border-bottom: 0; min-height: 60px; padding: 0 24px; gap: 16px; }
 [data-theme="studio"] .brand { font: 700 20px "Space Grotesk", var(--font-ui); }
-[data-theme="studio"] .glyph { background: var(--bg); box-shadow: inset -6px -6px 0 var(--acc); }
-[data-theme="studio"] .nav a { color: color-mix(in srgb, var(--bg) 68%, var(--ink)); padding: 8px 12px; border-radius: 6px; margin: 0 2px; }
-[data-theme="studio"] .nav a.on { color: var(--bg); background: color-mix(in srgb, var(--bg) 15%, var(--ink)); box-shadow: none; font-weight: 600; }
-[data-theme="studio"] .top .entry-label { color: color-mix(in srgb, var(--bg) 82%, var(--ink)); font: 600 14px var(--font-ui); }
-[data-theme="studio"] .top label.muted { color: color-mix(in srgb, var(--bg) 60%, var(--ink)); }
-[data-theme="studio"] .top select, [data-theme="studio"] .top .btn:not(#share-btn) { background: color-mix(in srgb, var(--bg) 13%, var(--ink)); color: var(--bg); border-color: transparent; border-radius: 8px; }
+[data-theme="studio"] .glyph { background: var(--bar-ink); box-shadow: inset -6px -6px 0 var(--acc); }
+[data-theme="studio"] .nav a { color: color-mix(in srgb, var(--bar-ink) 68%, var(--bar)); padding: 8px 12px; border-radius: 6px; margin: 0 2px; }
+[data-theme="studio"] .nav a.on { color: var(--bar-ink); background: color-mix(in srgb, var(--bar-ink) 15%, var(--bar)); box-shadow: none; font-weight: 600; }
+[data-theme="studio"] .top .entry-label { color: color-mix(in srgb, var(--bar-ink) 82%, var(--bar)); font: 600 14px var(--font-ui); }
+[data-theme="studio"] .top label.muted { color: color-mix(in srgb, var(--bar-ink) 60%, var(--bar)); }
+[data-theme="studio"] .top select, [data-theme="studio"] .top .btn:not(#share-btn) { background: color-mix(in srgb, var(--bar-ink) 13%, var(--bar)); color: var(--bar-ink); border-color: transparent; border-radius: 8px; }
 [data-theme="studio"] #share-btn { background: var(--hl); color: var(--ink); border: 0; border-radius: 8px; font-weight: 600; min-height: 40px; padding: 0 16px; }
 
 /* controls */
@@ -58,3 +58,7 @@
 [data-theme="studio"] .lib-hero.over { border-color: var(--acc); background: var(--sel); }
 [data-theme="studio"] .lib-recent { background: var(--panel); border: 1px solid var(--soft); border-radius: 12px; overflow: hidden; }
 [data-theme="studio"] .lib-item:hover { background: color-mix(in srgb, var(--sel) 55%, var(--panel)); }
+
+/* the bar keeps its dark look at night (night swaps ink to the light colour) */
+[data-theme="studio"] { --bar: var(--ink); --bar-ink: var(--bg); }
+[data-theme="studio"][data-mode="night"] { --bar: color-mix(in srgb, var(--bg) 55%, #000); --bar-ink: var(--ink); }

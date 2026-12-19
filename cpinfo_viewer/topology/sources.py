@@ -164,22 +164,47 @@ def session_cache(listing: str) -> list[dict]:
     return out
 
 
+def _registry_block(text: str, block: str, keys: tuple[str, ...]) -> dict[str, bool] | None:
+    """Flags in the first `: (<block>` of HKLM_registry.data that holds any of keys, sub-blocks included: a [4]1 / [4]0
+    value reads as True / False, an empty `()` (a presence key like SmartEventBlade) as True. None when no block
+    of that name holds them."""
+    lines = text.splitlines()
+    head = re.compile(r'\s*:\s*\(\"?' + re.escape(block) + r'\"?\s*$')
+    key = re.compile(r'\s*:(' + "|".join(keys) + r')\s*\((?:"?\[4\](\d)|\s*\))', re.I)
+    for start in (i for i, l in enumerate(lines) if head.match(l)):
+        depth = len(lines[start]) - len(lines[start].lstrip("\t"))
+        vals: dict[str, bool] = {}
+        for l in lines[start + 1:]:
+            if l.strip() == ")" and len(l) - len(l.lstrip("\t")) <= depth:
+                break
+            m = key.match(l)
+            if m and m.group(1).lower() not in vals:
+                vals[m.group(1).lower()] = m.group(2) in ("1", None)
+        if vals:
+            return vals
+    return None
+
+
 def registry_mds(text: str) -> dict | None:
     """This machine's MDS role from SOFTWARE/CheckPoint/PROVIDER-1/<version>: Primary and LoginServer ([4]1 / [4]0).
     None when the registry has no PROVIDER-1 block (not an MDS-type machine)."""
-    lines = text.splitlines()
-    start = next((i for i, l in enumerate(lines) if re.match(r"\s*:\s*\(PROVIDER-1\s*$", l)), None)
-    if start is None:
+    vals = _registry_block(text, "PROVIDER-1", ("primary", "loginserver"))
+    if vals is None:
         return None
-    depth = len(lines[start]) - len(lines[start].lstrip("\t"))
-    vals: dict[str, bool] = {}
-    for l in lines[start + 1:]:
-        if l.strip() == ")" and len(l) - len(l.lstrip("\t")) <= depth:
-            break
-        m = re.match(r"\s*:(primary|loginserver)\s*\(\"?\[4\](\d)", l, re.I)
-        if m and m.group(1).lower() not in vals:
-            vals[m.group(1).lower()] = m.group(2) == "1"
     return {"primary": vals.get("primary"), "login_server": vals.get("loginserver")}
+
+
+def registry_roles(text: str) -> dict | None:
+    """What this machine was configured as, from SOFTWARE/CheckPoint/FW1/<version> (Primary, Management, FireWall,
+    LogServer) and the Reporting Module (AnalyzerCorrelationUnit, and SmartEventBlade on a SmartEvent server).
+    None when the registry has no FW1 block."""
+    fw = _registry_block(text, "FW1", ("primary", "management", "firewall", "logserver"))
+    if fw is None:
+        return None
+    rm = _registry_block(text, "Reporting Module", ("analyzercorrelationunit", "smarteventblade")) or {}
+    return {"primary": bool(fw.get("primary")), "management": bool(fw.get("management")),
+            "firewall": bool(fw.get("firewall")), "log_server": bool(fw.get("logserver")),
+            "correlation": bool(rm.get("analyzercorrelationunit")), "smartevent": bool(rm.get("smarteventblade"))}
 
 
 def cma_servers(text: str) -> list[dict]:

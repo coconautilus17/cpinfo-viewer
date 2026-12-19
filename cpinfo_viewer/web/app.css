@@ -283,11 +283,11 @@ details.unstructured pre { margin: 0; font: 12px var(--font-mono); }
 .lib-meta { font-size: 13px; margin-top: 2px; }
 .lib-side { display: grid; gap: 6px; justify-items: end; }
 /* cards (Cards) */
-.lib-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 14px; }
+.lib-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(380px, 100%), 1fr)); gap: 14px; }
 .lib-card { background: var(--panel); border: 1px solid var(--rule); padding: 16px; display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .lib-card.click { cursor: pointer; }
 .lib-card-host { font: 600 20px var(--font-mono); overflow-wrap: anywhere; }
-.lib-card .lib-actions { margin-top: auto; padding-top: 6px; justify-content: flex-start; }
+.lib-card .lib-actions { margin-top: auto; padding-top: 6px; justify-content: flex-start; flex-wrap: nowrap; gap: 4px; }
 .lib-add { border-style: dashed; cursor: pointer; justify-content: center; }
 .lib-add.over { border-color: var(--acc); background: var(--hl); }
 .lib-add-plus { font-size: 34px; line-height: 1; color: var(--acc); }
@@ -324,7 +324,7 @@ details.unstructured pre { margin: 0; font: 12px var(--font-mono); }
 .lib-prompt-drop { cursor: pointer; color: var(--muted); }
 .lib-prompt-drop.over { color: var(--acc); }
 .lib-ls { font: 13px var(--font-mono); overflow-x: auto; }
-.lib-ls-row { display: grid; grid-template-columns: 11ch 8ch 17ch 7ch minmax(9ch, 14ch) minmax(10ch, 18ch) calc(13ch + 8px) minmax(16ch, 1fr) auto; gap: 8px; padding: 3px 0; align-items: start; }
+.lib-ls-row { display: grid; grid-template-columns: 11ch 8ch 17ch 7ch minmax(14ch, 22ch) minmax(10ch, 18ch) calc(13ch + 8px) minmax(16ch, 1fr) auto; gap: 8px; padding: 3px 0; align-items: start; }
 .lib-ls-row.head { color: var(--muted); border-bottom: 1px solid var(--rule); }
 .lib-ls-row.click { cursor: pointer; }
 .lib-ls-row.click:hover { background: var(--hl); }
@@ -369,15 +369,20 @@ details.unstructured pre { margin: 0; font: 12px var(--font-mono); }
 .lib-full-cmp td.mono { white-space: nowrap; }
 .lib-full-ex { display: block; white-space: nowrap; }
 .lib-usage { display: inline-flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
-/* table actions wrap into a compact block so the row never needs sideways scrolling */
-.lib-table td.lib-actions { white-space: normal; width: 1%; }
-.lib-table td.lib-actions > * { margin: 2px 0 2px 4px !important; }
-.lib-table td.lib-actions { min-width: 9.5rem; }
+/* table: status and the action buttons share the last cell, buttons in one line (as in the Studio rows) */
+.lib-table td.lib-side-cell { width: 1%; white-space: nowrap; }
+.lib-table .lib-side { display: block; min-width: max-content; }
+.lib-table .lib-side > * + * { margin-top: 6px; }
+.lib-table .lib-side .lib-actions { flex-wrap: nowrap; gap: 4px; }
+.lib-status .chip { white-space: nowrap; margin: 0; }
 .lib-table td.lib-title { min-width: 9rem; }
 .lib-table td:nth-child(6), .lib-table td:nth-child(7) { min-width: 10ch; }
-.lib-table td.lib-actions { min-width: 0; }
-.lib-ls-row { grid-template-columns: 11ch 7ch 11ch 5ch minmax(8ch, 12ch) minmax(10ch, 16ch) calc(13ch + 8px) minmax(14ch, 1fr) minmax(0, 18ch); }
-.lib-ls-row .lib-actions { white-space: normal; text-align: right; }
+.lib-ls-row { grid-template-columns: 11ch 7ch 11ch 5ch minmax(12ch, 18ch) minmax(10ch, 16ch) calc(13ch + 8px) minmax(14ch, 1fr); }
+/* listing: the buttons get their own line under the name, like a second output line */
+.lib-ls-row { row-gap: 2px; grid-template-rows: min-content auto; }
+.lib-ls-row:not(.head) > :nth-child(-n+7) { grid-row: span 2; }
+.lib-ls-row .lib-actions { grid-column: 8 / -1; text-align: left; white-space: nowrap; }
+.lib-ls-row .lib-status .chip { white-space: normal; }
 .lib-ls-row > span { overflow-wrap: anywhere; }
 .lib-banner { border: 2px solid var(--acc); background: color-mix(in srgb, var(--acc) 10%, var(--panel)); padding: 10px 14px; display: grid; gap: 4px; }
 .lib-banner .mono { font-size: 12.5px; overflow-wrap: anywhere; }
@@ -464,8 +469,19 @@ details.unstructured pre { margin: 0; font: 12px var(--font-mono); }
 .nav-domain .domain-pick { gap: 6px; flex-wrap: nowrap; font-size: 12px; }
 .nav-domain select { flex: 1; min-width: 0; }
 /* attached SmartEvent logs */
-.gi-attached { gap: 6px; font-size: 12px; margin-top: 4px; }
-.gi-attached .chip .btn.link { padding: 0 0 0 6px; }
+/* added logs: a stacked list, one source per line */
+.gi-logs { min-width: 0; }
+/* tinted with the accent so the added logs stand apart from the machine facts */
+.gi-cols .gi-col.gi-logs, .gi-logs-solo .gi-col.gi-logs { background: color-mix(in srgb, var(--acc) 9%, var(--panel)); border-left: 3px solid var(--acc); padding: 8px 12px 6px; }
+.gi-col.gi-logs h3 { color: var(--acc); border-bottom-color: color-mix(in srgb, var(--acc) 40%, transparent); }
+.gi-col.gi-logs .gi-log { border-bottom-color: color-mix(in srgb, var(--acc) 18%, transparent); }
+.gi-log { display: flex; gap: 10px; align-items: baseline; justify-content: space-between; padding: 3px 0; border-bottom: 1px solid var(--soft); }
+.gi-log:last-child { border-bottom: 0; }
+.gi-log-text { min-width: 0; }
+.gi-log-kind { font-size: 13px; }
+.gi-log-file { font: 11.5px var(--font-mono); color: var(--muted); overflow-wrap: anywhere; }
+.gi-log-x { font-size: 11.5px; flex: none; padding: 0; }
+.gi-logs-solo { margin-top: 10px; max-width: 34rem; }
 .lib-sme { margin-left: 6px; }
 
 /* Topology: Orbit view */
@@ -479,6 +495,8 @@ details.unstructured pre { margin: 0; font: 12px var(--font-mono); }
 .tp-orbit-tools { position: absolute; top: 8px; left: 10px; display: flex; gap: 6px; align-items: center; z-index: 1; }
 .tp-orbits circle { fill: none; stroke: var(--rule); stroke-dasharray: 2 6; }
 .tp-node .tp-dot { fill: var(--panel); stroke: var(--rule); stroke-width: 1.4; }
+/* only a machine's circle (or box) takes the pointer; its name, role and badge do not widen the hit area */
+.tp-orbit .tp-node text, .tp-orbit .tp-node .tp-badge { pointer-events: none; }
 .tp-node:hover .tp-dot, .tp-node:focus .tp-dot { stroke: var(--acc); }
 .tp-node.ring-center .tp-dot { stroke: var(--acc); stroke-width: 3; }
 .tp-node.ring-beside .tp-dot, .tp-node.ring-moon .tp-dot { stroke: var(--acc); stroke-width: 1.8; }
@@ -529,3 +547,15 @@ button.tp-summary.warn.on { background: var(--tp-warn); }
 .tp-problems li { margin-bottom: 8px; }
 .tp-problems li.error > .btn { color: var(--tp-error); font-weight: 600; }
 .tp-problems li.warn > .btn { color: var(--tp-warn); font-weight: 600; }
+
+/* ---------- polish shared by every theme ---------- */
+body { font-variant-numeric: tabular-nums; }
+.btn, .tab, .trow, .nav a, .field, .top select, .hit, .lib-item { transition: background-color .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease; }
+.trow:not(.sel):hover { background: color-mix(in srgb, var(--soft) 55%, transparent); }
+:focus-visible { outline: 2px solid var(--acc); outline-offset: 1px; }
+@media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0.01ms !important; } }
+
+/* Library Type: the machine's role, with its platform under it */
+.lib-type { display: inline-flex; flex-direction: column; gap: 1px; }
+.lib-type .lib-plat { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
+.lib-table td:nth-child(4) { min-width: 19ch; }

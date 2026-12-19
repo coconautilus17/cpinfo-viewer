@@ -146,7 +146,8 @@ def test_default_viewer_sqlite_regex(idx):
 def test_facts_extract(idx):
     rs = xmlio.load_dir(STARTER)
     assert facts.extract(rs, idx) == {"Hostname": "synthetic-gw", "Type": "Management", "Version": "R82",
-                                      "Date": "Thu Jan  1 10:00:00 IST 2026", "Model": "Check Point Open Server"}
+                                      "Date": "Thu Jan  1 10:00:00 IST 2026", "Model": "Check Point Open Server",
+                                      "Platform": "VM · VMware"}
 
 
 def test_starter_general_info(idx):

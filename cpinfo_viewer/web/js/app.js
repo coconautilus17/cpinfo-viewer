@@ -1,4 +1,5 @@
 import { api } from './api.js';
+import { watch as watchMotion } from './motion.js';
 import { prefs, toast, emit } from './util.js';
 import * as library from './library.js';
 import * as viewer from './viewer.js';
@@ -111,6 +112,7 @@ setupPrefs();
 // Settle the profile first: a browser may remember one that was renamed or deleted (it falls back to global),
 // and every page loads rules for ctx.profile.
 try { await refreshProfiles(); } catch { /* server unreachable: the page shows its own error */ }
+watchMotion(app);
 window.addEventListener('hashchange', route);
 route();
 watchIncidents();

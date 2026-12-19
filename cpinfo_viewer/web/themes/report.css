@@ -24,4 +24,4 @@
 [data-theme="report"] .content { flex: 1; }
 [data-theme="report"] .tv { padding-left: 34px; }
 [data-theme="report"] .tv-row .n { border-right: 0; color: var(--muted); }
-[data-theme="report"] .tv-inner { border-left: 3px solid var(--rule); }
+[data-theme="report"] .tv-inner { border-left: 1px solid var(--soft); }

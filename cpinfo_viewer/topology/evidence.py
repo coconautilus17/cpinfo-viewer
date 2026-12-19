@@ -72,7 +72,15 @@ def latest(evs: list[Event], name: str, since: datetime | None) -> Event | None:
     no since nothing counts: an undated object cannot be compared with the logs."""
     if since is None:
         return None
-    hits = [e for e in evs if e.name == name and e.kind != "other_fail" and e.when >= since]
+    key = name.lower()                     # object names are case-insensitive; the logs may spell them differently
+    hits = [e for e in evs if e.name.lower() == key and e.kind != "other_fail" and e.when >= since]
+    return max(hits, key=lambda e: e.when) if hits else None
+
+
+def last_worked(evs: list[Event], name: str) -> Event | None:
+    """The newest event, at any time, that shows name's SIC working (for context when nothing newer is known)."""
+    key = name.lower()
+    hits = [e for e in evs if e.name.lower() == key and e.kind in ("ok", "reply", "state")]
     return max(hits, key=lambda e: e.when) if hits else None
 
 

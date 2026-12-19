@@ -326,12 +326,15 @@ export function drawOrbit(el, data, state, ctx) {
   if (layerR.size > 1) {
     const gaps = [...layerR.values()].sort((a, b) => a - b);
     const half = gaps.length > 1 ? Math.min(...gaps.slice(1).map((r, i) => r - gaps[i])) / 2 : 40;
+    // a layer reacts only on its ring: within its machines' circles of the guide line, never the empty space between rings
+    const dotR = Math.max(...[...base.nodes.values()].filter((p) => p.ring === 'outer').map((p) => p.r));
+    const tol = Math.min(half, dotR + 4);
     svg.addEventListener('pointermove', (e) => {
       if (e.buttons) return;                          // dragging or panning
       const p = toSvg(e), c = pos.get(base.center);
       const d = Math.hypot(p.x - c.x, p.y - c.y);
       let k = null;
-      for (const [lk, r] of layerR) if (Math.abs(d - r) < half) k = lk;
+      for (const [lk, r] of layerR) if (Math.abs(d - r) <= tol) k = lk;
       focusLayer(k);
     });
     svg.addEventListener('pointerleave', () => focusLayer(null));

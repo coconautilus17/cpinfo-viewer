@@ -1,14 +1,14 @@
 /* Console: a text UI. Monospace everywhere, double-line frames with [ titles ], [x] boxes, function-key bar. */
 [data-theme="console"] { --font-ui: "JetBrains Mono", ui-monospace, monospace; --font-mono: "JetBrains Mono", ui-monospace, monospace; --radius: 0; --row: 20px; }
 [data-theme="console"] body { font-size: 13px; }
-[data-theme="console"] .top { background: var(--ink); color: var(--bg); border: 0; height: 30px; font-size: 12.5px; }
+[data-theme="console"] .top { background: var(--bar); color: var(--bar-ink); border: 0; height: 30px; font-size: 12.5px; }
 [data-theme="console"] .glyph { display: none; }
 [data-theme="console"] .brand::before { content: "> "; color: var(--acc); }
-[data-theme="console"] .nav a { color: color-mix(in srgb, var(--bg) 65%, var(--ink)); padding: 6px 4px; }
-[data-theme="console"] .nav a.on { color: var(--bg); box-shadow: none; }
+[data-theme="console"] .nav a { color: color-mix(in srgb, var(--bar-ink) 65%, var(--bar)); padding: 6px 4px; }
+[data-theme="console"] .nav a.on { color: var(--bar-ink); box-shadow: none; }
 [data-theme="console"] .nav a.on::before { content: "["; } [data-theme="console"] .nav a.on::after { content: "]"; }
-[data-theme="console"] .top .entry-label, [data-theme="console"] .top label.muted { color: color-mix(in srgb, var(--bg) 65%, var(--ink)); }
-[data-theme="console"] .top select, [data-theme="console"] .top .btn { background: var(--ink); color: var(--bg); border: 1px solid color-mix(in srgb, var(--bg) 40%, var(--ink)); min-height: 22px; }
+[data-theme="console"] .top .entry-label, [data-theme="console"] .top label.muted { color: color-mix(in srgb, var(--bar-ink) 65%, var(--bar)); }
+[data-theme="console"] .top select, [data-theme="console"] .top .btn { background: var(--bar); color: var(--bar-ink); border: 1px solid color-mix(in srgb, var(--bar-ink) 40%, var(--bar)); min-height: 22px; }
 [data-theme="console"] .btn { border: 0; background: none; padding: 0 4px; }
 [data-theme="console"] .btn::before { content: "["; } [data-theme="console"] .btn::after { content: "]"; }
 [data-theme="console"] .btn.on, [data-theme="console"] .btn.primary { background: var(--sel); color: var(--sel-ink); }
@@ -42,3 +42,10 @@
 [data-theme="console"] .toolbar { border-inline: 3px double var(--rule); }
 [data-theme="console"] .tv-row .n { border-right: 0; }
 [data-theme="console"] .tv-row.hl { background: var(--acc); color: var(--acc-ink); }
+
+/* the bar keeps its dark look at night (night swaps ink to the light colour) */
+[data-theme="console"] { --bar: var(--ink); --bar-ink: var(--bg); }
+[data-theme="console"][data-mode="night"] { --bar: color-mix(in srgb, var(--ink) 16%, var(--bg)); --bar-ink: var(--ink); }
+/* night: a faint CRT scanline over the text panes (after ThreeUI's CRT screens; pure CSS, no WebGL) */
+[data-theme="console"][data-mode="night"] .content, [data-theme="console"][data-mode="night"] .nav-scroll {
+  background-image: repeating-linear-gradient(to bottom, transparent 0 2px, color-mix(in srgb, var(--ink) 4%, transparent) 2px 3px); }

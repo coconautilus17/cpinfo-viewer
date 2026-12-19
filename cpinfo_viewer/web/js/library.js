@@ -29,7 +29,7 @@ function model(e) {
       : (e.status === 'ready' && e.search_status === 'failed') ? 'ready, no search index' : e.status;
   return {
     e, id: e.id, title: e.nickname || e.filename, named: !!e.nickname, file: e.filename, note: e.note || '',
-    caseNo: e.case_number || '', host: f.Hostname || '', type: f.Type || '', version: f.Version || '',
+    caseNo: e.case_number || '', host: f.Hostname || '', type: f.Type || '', platform: f.Platform || '', version: f.Version || '',
     collected: f.Date || '', uploaded: fmtDate(e.uploaded_at), size: fmtBytes(e.size_bytes), status,
     statusClass: e.status, error: e.error || '', extras: e.extras || [], ready: e.status === 'ready',
     keep: !!e.keep, expires: expiryText(e),
@@ -203,7 +203,10 @@ export function render(root, ctx) {
       `+${m.sources.length} log source${m.sources.length === 1 ? '' : 's'}`) : null,
     vsxChip(m));
   const errorEl = (m) => (m.error ? h('div', { class: 'muted lib-error' }, m.error) : null);
-  const facts = (m) => [['Case #', m.caseNo], ['Host', m.host], ['Type', m.type], ['Version', m.version], ['Collected', m.collected],
+  // The machine's role, with what it runs on (VM, cloud, appliance, open server) under it
+  const typeEl = (m) => h('span', { class: 'lib-type' }, m.type, m.platform ? h('span', { class: 'lib-plat' }, m.platform) : null);
+  const typeText = (m) => [m.type, m.platform && `(${m.platform})`].filter(Boolean).join(' ');
+  const facts = (m) => [['Case #', m.caseNo], ['Host', m.host], ['Type', m.type], ['Platform', m.platform], ['Version', m.version], ['Collected', m.collected],
     ['Uploaded', m.uploaded], ['Size', m.size], ['File', m.file]];
   const factList = (m) => h('dl', { class: 'lib-facts' }, facts(m).flatMap(([k, v]) => [h('dt', {}, k), h('dd', { class: 'mono' }, v || '-')]));
   const empty = () => h('div', { class: 'empty' }, S.query ? 'Nothing matches that search.' : 'No cpinfos yet. Drop one above to start.');
@@ -222,12 +225,12 @@ export function render(root, ctx) {
         h('div', { class: 'panel' }, h('div', { class: 'row lib-upload' }, dropZone('drop', ...dropText()), nick, caseNo, choose), progress));
       if (!ms.length) { box.append(h('div', { class: 'panel' }, empty())); return; }
       box.append(h('div', { class: 'panel scroll' }, h('table', { class: 'grid lib-table' },
-        h('thead', {}, h('tr', {}, ['Nickname', 'Case #', 'Host', 'Type', 'Version', 'Collected', 'Uploaded', 'Size', 'Status', ''].map((t) => h('th', {}, t)))),
+        h('thead', {}, h('tr', {}, ['Nickname', 'Case #', 'Host', 'Type', 'Version', 'Collected', 'Uploaded', 'Size', 'Status'].map((t) => h('th', {}, t)))),
         h('tbody', {}, ms.map((m) => h('tr', { class: m.ready ? 'click' : '', onclick: () => open(m) },
           h('td', { class: 'lib-title' }, m.named ? m.title : h('span', { class: 'muted' }, m.title), m.note ? h('div', { class: 'muted lib-note' }, m.note) : null, extras(m)),
-          h('td', { class: 'mono nowrap' }, m.caseNo), h('td', { class: 'mono' }, m.host), h('td', {}, m.type), h('td', { class: 'nowrap' }, m.version),
+          h('td', { class: 'mono nowrap' }, m.caseNo), h('td', { class: 'mono' }, m.host), h('td', {}, typeEl(m)), h('td', { class: 'nowrap' }, m.version),
           h('td', { class: 'mono small' }, m.collected), h('td', { class: 'mono small' }, m.uploaded), h('td', { class: 'mono small nowrap', style: { textAlign: 'right' } }, m.size),
-          h('td', {}, statusEl(m), errorEl(m)), h('td', { class: 'lib-actions' }, actions(m))))))));
+          h('td', { class: 'lib-side-cell' }, h('div', { class: 'lib-side' }, statusEl(m), errorEl(m), h('div', { class: 'row lib-actions' }, actions(m))))))))));
     },
     // Studio: an app home screen; big drop zone, then the recent cpinfos as rich rows
     recent(box, ms) {
@@ -238,7 +241,7 @@ export function render(root, ctx) {
       box.append(h('div', { class: 'lib-recent' }, ms.map((m) => h('div', { class: 'lib-item' + (m.ready ? ' click' : ''), onclick: () => open(m) },
         h('div', { class: 'lib-mark ' + m.statusClass }, (m.host || m.title).slice(0, 2).toUpperCase()),
         h('div', { class: 'lib-main' }, h('div', { class: 'lib-name' }, m.title),
-          h('div', { class: 'muted lib-meta' }, [m.caseNo, m.host, [m.type, m.version].filter(Boolean).join(' '), m.collected && 'collected ' + m.collected].filter(Boolean).join('  ·  ')),
+          h('div', { class: 'muted lib-meta' }, [m.caseNo, m.host, [typeText(m), m.version].filter(Boolean).join(' '), m.collected && 'collected ' + m.collected].filter(Boolean).join('  ·  ')),
           m.note ? h('div', { class: 'muted lib-note' }, m.note) : null, extras(m), errorEl(m)),
         h('div', { class: 'lib-side' }, h('div', { class: 'row' }, statusEl(m), h('span', { class: 'mono muted small' }, m.size)),
           h('div', { class: 'muted small' }, 'uploaded ' + m.uploaded), h('div', { class: 'row lib-actions' }, actions(m)))))));
@@ -251,7 +254,7 @@ export function render(root, ctx) {
         h('div', { class: 'row between' }, statusEl(m), h('span', { class: 'mono muted small' }, m.size)),
         h('div', { class: 'lib-card-host' }, m.host || m.file),
         h('div', { class: 'lib-name' }, m.title),
-        h('div', { class: 'lib-chips' }, [m.version, m.type, m.caseNo && 'case ' + m.caseNo].filter(Boolean).map((x) => h('span', { class: 'chip' }, x))),
+        h('div', { class: 'lib-chips' }, [m.version, m.type, m.platform, m.caseNo && 'case ' + m.caseNo].filter(Boolean).map((x) => h('span', { class: 'chip' }, x))),
         h('div', { class: 'muted small' }, [m.collected && 'collected ' + m.collected, 'uploaded ' + m.uploaded].filter(Boolean).join(', ')),
         m.note ? h('div', { class: 'muted lib-note' }, m.note) : null, extras(m), errorEl(m),
         h('div', { class: 'row lib-actions' }, actions(m))))));
@@ -284,7 +287,7 @@ export function render(root, ctx) {
         box.append(h('section', { class: 'lib-case' }, h('h2', {}, k === NO_CASE ? 'No case number' : 'Case ' + k),
           h('ol', {}, groups.get(k).map((m) => h('li', { class: m.ready ? 'click' : '', onclick: () => open(m) },
             h('span', { class: 'lib-name' }, m.title), ' ',
-            h('span', {}, [m.host, [m.type, m.version].filter(Boolean).join(' '), m.collected && 'collected ' + m.collected, m.size].filter(Boolean).join('; ') + '. '),
+            h('span', {}, [m.host, [typeText(m), m.version].filter(Boolean).join(' '), m.collected && 'collected ' + m.collected, m.size].filter(Boolean).join('; ') + '. '),
             statusEl(m), m.note ? h('div', { class: 'lib-note' }, m.note) : null, extras(m), errorEl(m),
             h('div', { class: 'lib-actions' }, actions(m)))))));
       }
@@ -296,9 +299,9 @@ export function render(root, ctx) {
         h('div', { class: 'lib-prompt muted' }, `total ${ms.length}, `, usage));
       if (!ms.length) { box.append(empty()); return; }
       box.append(h('div', { class: 'lib-ls' },
-        h('div', { class: 'lib-ls-row head' }, ['STATUS', 'SIZE', 'UPLOADED', 'VER', 'TYPE', 'HOST', 'CASE', 'NAME', ''].map((x) => h('span', {}, x))),
+        h('div', { class: 'lib-ls-row head' }, ['STATUS', 'SIZE', 'UPLOADED', 'VER', 'TYPE', 'HOST', 'CASE', 'NAME'].map((x) => h('span', {}, x))),
         ms.map((m) => h('div', { class: 'lib-ls-row' + (m.ready ? ' click' : ''), onclick: () => open(m) },
-          statusEl(m), h('span', {}, m.size), h('span', {}, m.uploaded), h('span', {}, m.version), h('span', {}, m.type), h('span', {}, m.host),
+          statusEl(m), h('span', {}, m.size), h('span', {}, m.uploaded), h('span', {}, m.version), typeEl(m), h('span', {}, m.host),
           h('span', {}, m.caseNo), h('span', { class: 'lib-name' }, m.title, m.note ? h('span', { class: 'muted' }, '  # ' + m.note) : null, extras(m), errorEl(m)),
           h('span', { class: 'lib-actions' }, actions(m))))));
     },
