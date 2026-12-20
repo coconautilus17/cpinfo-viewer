@@ -4,6 +4,7 @@ from __future__ import annotations
 import re
 
 from .. import machine, vsx
+from ..policy import parse_c
 from ..topology import sources as S
 from ..index import IndexDB
 from . import general_info
@@ -42,7 +43,34 @@ def _machine(idx: IndexDB, secs, found: dict, vsx_text: str) -> dict[str, str]:
     if ctx and ctx != "0":
         dev = next((d for d in vsx.vsx_stat(vsx_text)["devices"] if str(d["vsid"]) == ctx), None)
         vsx_type = dev["type"] if dev else ""
-    return machine.classify(general_info=body(r"^General Info$"), registry=body(S.REGISTRY, "file"),
-                            cphaprob=body(S.CPHAPROB), assets=body(r"^OS Assets$"),
-                            vsx={k: v for k, v in found.items() if k.startswith("VSX ")}, vsx_type=vsx_type,
-                            names=[s.name for s in own])
+    registry = body(S.REGISTRY, "file")
+    general = body(r"^General Info$")
+    got = machine.classify(general_info=general, registry=registry, cphaprob=body(S.CPHAPROB),
+                           assets=body(r"^OS Assets$"),
+                           vsx={k: v for k, v in found.items() if k.startswith("VSX ")}, vsx_type=vsx_type,
+                           names=[s.name for s in own], read=body, hostname=found.get("Hostname", ""),
+                           collected=machine.captured(found.get("Date", "")),
+                           own_roles=_own_roles(idx, own, registry, general))
+    if "Version" in found:
+        got.pop("Version", None)                 # a Spark's firmware line only fills a missing Version
+    return got
+
+
+# this machine's own object: the management objects file, then the conf and installed copies (an MDS-managed
+# SmartEvent server's objects_5_0.C holds only CP_RESERVED_MS)
+OWN_OBJECTS = (r"/fw1/conf/objects_5_0\.C$", r"/fw1/conf/objects\.C$", r"/fw1/database/objects\.C$")
+
+
+def _own_roles(idx: IndexDB, own, registry: str, general: str) -> list[str] | None:
+    """Only for a management-type machine (the registry says Management, not an MDS): parsing objects files is the
+    costly part of the facts."""
+    roles = S.registry_roles(registry) if registry else None
+    if not roles or not roles["management"] or re.search(r"^\s*Type:.*\bMDS\b", general, re.M | re.I):
+        return None
+    roots = []
+    for rx in OWN_OBJECTS:
+        r = re.compile(rx)
+        s = next((s for s in own if s.kind == "file" and r.search(s.name) and "/customers/" not in s.name), None)
+        if s is not None:
+            roots.append((parse_c(idx.text(s.id)), s.name))
+    return machine.own_roles(registry, roots)

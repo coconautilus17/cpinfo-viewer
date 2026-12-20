@@ -212,7 +212,16 @@ export function render(root, ctx) {
   const errorEl = (m) => (m.error ? h('div', { class: 'muted lib-error' }, m.error) : null);
   // The machine's role, with what it runs on (VM, cloud, appliance, open server) under it
   const typeEl = (m) => h('span', { class: 'lib-type' }, m.type, m.platform ? h('span', { class: 'lib-plat' }, m.platform) : null);
-  const typeText = (m) => [m.type, m.platform && `(${m.platform})`].filter(Boolean).join(' ');
+  // the one-line themes: Type, then Platform in its own lighter, smaller span, then Version
+  const typeLine = (m) => {
+    const out = [];
+    if (m.type) out.push(m.type);
+    if (m.platform) out.push(h('span', { class: 'lib-plat inline' }, `(${m.platform})`));
+    if (m.version) out.push(m.version);
+    return out.length ? out.flatMap((x, i) => (i ? [' ', x] : [x])) : null;
+  };
+  // parts (strings or node lists), falsy ones dropped, with sep between them
+  const joinParts = (parts, sep) => parts.filter((x) => x && (!Array.isArray(x) || x.length)).flatMap((x, i) => [...(i ? [sep] : []), ...(Array.isArray(x) ? x : [x])]);
   const facts = (m) => [['Case #', m.caseNo], ['Host', m.host], ['Type', m.type], ['Platform', m.platform], ['Version', m.version], ['Collected', m.collected],
     ['Uploaded', m.uploaded], ['Size', m.size], ['File', m.file]];
   const factList = (m) => h('dl', { class: 'lib-facts' }, facts(m).flatMap(([k, v]) => [h('dt', {}, k), h('dd', { class: 'mono' }, v || '-')]));
@@ -248,7 +257,7 @@ export function render(root, ctx) {
       box.append(h('div', { class: 'lib-recent' }, ms.map((m) => h('div', { class: 'lib-item' + (m.ready ? ' click' : ''), onclick: () => open(m) },
         h('div', { class: 'lib-mark ' + m.statusClass }, (m.host || m.title).slice(0, 2).toUpperCase()),
         h('div', { class: 'lib-main' }, h('div', { class: 'lib-name' }, m.title),
-          h('div', { class: 'muted lib-meta' }, [m.caseNo, m.host, [typeText(m), m.version].filter(Boolean).join(' '), m.collected && 'collected ' + m.collected].filter(Boolean).join('  ·  ')),
+          h('div', { class: 'muted lib-meta' }, ...joinParts([m.caseNo, m.host, typeLine(m), m.collected && 'collected ' + m.collected], '  ·  ')),
           m.note ? h('div', { class: 'muted lib-note' }, m.note) : null, extras(m), errorEl(m)),
         h('div', { class: 'lib-side' }, h('div', { class: 'row' }, statusEl(m), h('span', { class: 'mono muted small' }, m.size)),
           h('div', { class: 'muted small' }, 'uploaded ' + m.uploaded), h('div', { class: 'row lib-actions' }, actions(m)))))));
@@ -261,7 +270,7 @@ export function render(root, ctx) {
         h('div', { class: 'row between' }, statusEl(m), h('span', { class: 'mono muted small' }, m.size)),
         h('div', { class: 'lib-card-host' }, m.host || m.file),
         h('div', { class: 'lib-name' }, m.title),
-        h('div', { class: 'lib-chips' }, [m.version, m.type, m.platform, m.caseNo && 'case ' + m.caseNo].filter(Boolean).map((x) => h('span', { class: 'chip' }, x))),
+        h('div', { class: 'lib-chips' }, [m.version, m.type, m.platform, m.caseNo && 'case ' + m.caseNo].filter(Boolean).map((x) => h('span', { class: 'chip' + (x === m.platform ? ' lib-plat-chip' : '') }, x))),
         h('div', { class: 'muted small' }, [m.collected && 'collected ' + m.collected, 'uploaded ' + m.uploaded].filter(Boolean).join(', ')),
         m.note ? h('div', { class: 'muted lib-note' }, m.note) : null, extras(m), errorEl(m),
         h('div', { class: 'row lib-actions' }, actions(m))))));
@@ -294,7 +303,7 @@ export function render(root, ctx) {
         box.append(h('section', { class: 'lib-case' }, h('h2', {}, k === NO_CASE ? 'No case number' : 'Case ' + k),
           h('ol', {}, groups.get(k).map((m) => h('li', { class: m.ready ? 'click' : '', onclick: () => open(m) },
             h('span', { class: 'lib-name' }, m.title), ' ',
-            h('span', {}, [m.host, [typeText(m), m.version].filter(Boolean).join(' '), m.collected && 'collected ' + m.collected, m.size].filter(Boolean).join('; ') + '. '),
+            h('span', {}, ...joinParts([m.host, typeLine(m), m.collected && 'collected ' + m.collected, m.size], '; '), '. '),
             statusEl(m), m.note ? h('div', { class: 'lib-note' }, m.note) : null, extras(m), errorEl(m),
             h('div', { class: 'lib-actions' }, actions(m)))))));
       }

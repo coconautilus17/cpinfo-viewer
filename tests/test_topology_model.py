@@ -91,3 +91,20 @@ def test_member_with_own_settings_keeps_lines_and_is_flagged():
     for mid in ("lab-gw", "lab-gw2"):
         f = next(x for x in machines if x.id == mid).findings
         assert [(x["level"], x["check"]) for x in f] == [("warn", 7)] and "lab-cluster" in f[0]["text"]
+
+
+def test_cluster_node_label_names_its_mode():
+    from cpinfo_viewer.policy import parse_c
+    from cpinfo_viewer.topology.model import from_objects
+
+    def label(attrs):
+        text = ('(\n\t:netobj (\n\t\t: (cl-a\n\t\t\t:AdminInfo (\n\t\t\t\t:ClassName (gateway_cluster)\n\t\t\t)\n'
+                '\t\t\t:type (gateway_cluster)\n' + "".join(f"\t\t\t:{k} ({v})\n" for k, v in attrs.items()) +
+                '\t\t)\n\t)\n)\n')
+        ms, _ = from_objects(parse_c(text), "objects_5_0.C")
+        return next(m.label for m in ms if m.id == "cl-a")
+    assert label({"availability_mode": "HighAvailability", "HA_mode": "ActiveUp"}) == "ClusterXL HA (Active Up)"
+    assert label({"availability_mode": "HighAvailability", "HA_mode": "HigherUp"}) == "ClusterXL HA (Primary Up)"
+    assert label({"availability_mode": "LoadSharing", "cluster_LS_mode": "Unicast"}) == "ClusterXL Load Sharing, Unicast"
+    assert label({"availability_mode": "HighAvailability", "is_clusterXL_VRRP": "true"}) == "VRRP"
+    assert label({}) == ""

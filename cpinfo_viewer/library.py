@@ -20,7 +20,7 @@ import logging
 from pathlib import Path
 from typing import BinaryIO, Callable, Literal
 
-from . import attached, logsources
+from . import attached, logsources, machine
 from .config import Settings
 from .cpview import is_cpview_name
 from .formats import FormatError, Materialized, materialize
@@ -604,13 +604,7 @@ class Library:
 
     @staticmethod
     def _captured(facts: dict) -> datetime | None:
-        m = re.search(r"([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d\d:\d\d:\d\d)\s+(?:\S+\s+)?(\d{4})", facts.get("Date", ""))
-        if not m:
-            return None
-        try:
-            return datetime.strptime(f"{m.group(1)} {m.group(2)} {m.group(3)} {m.group(4)}", "%b %d %H:%M:%S %Y")
-        except ValueError:
-            return None
+        return machine.captured(facts.get("Date", ""))
 
     def _same_box(self, a: dict, b: dict) -> bool:
         """Two captures of one VSX box: same host, box and device list, taken within JOIN_DAYS of each other (a

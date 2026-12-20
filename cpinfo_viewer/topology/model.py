@@ -207,6 +207,21 @@ def _add_vsx(machines: dict[str, Machine], links: list[Link], root: Node, source
             links.append(Link(m.id, box, "hosted_on", source))
 
 
+def cluster_mode(o: Node) -> str:
+    """A cluster object's mode, worded like the library's Type: ClusterXL HA (Active Up), ClusterXL Load Sharing,
+    Unicast, or VRRP. '' when the object does not say."""
+    if _true(o, "is_clusterXL_VRRP"):
+        return "VRRP"
+    mode = o.text("availability_mode").lower()
+    if mode == "highavailability":
+        ha = {"activeup": "Active Up", "higherup": "Primary Up"}.get(o.text("HA_mode").lower(), "")
+        return "ClusterXL HA" + (f" ({ha})" if ha else "")
+    if mode == "loadsharing":
+        how = o.text("cluster_LS_mode")
+        return "ClusterXL Load Sharing" + (f", {how}" if how else "")
+    return ""
+
+
 def from_objects(root: Node, source: str, slots: dict | None = None) -> tuple[list[Machine], list[Link]]:
     """slots: VSX slots from the capture's other objects files (an MDS's other domains), to find a virtual
     device's box when it lives in another domain."""
@@ -251,6 +266,7 @@ def from_objects(root: Node, source: str, slots: dict | None = None) -> tuple[li
                     third_party=cls == "gateway_plain" or o.text("cp_products_installed") == "false")
         if "cluster" in roles:
             m.members = refs(o, "cluster_members")
+            m.label = m.label or cluster_mode(o)
         m.cluster = _ref(o, "cluster_object")
         m.vsx = cls in VSX_BOX_CLASSES or cls == "vsx_cluster_member"
         machines[name] = m
