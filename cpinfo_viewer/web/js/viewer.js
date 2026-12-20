@@ -10,6 +10,7 @@ import { renderTopology } from './topology.js';
 import { inScope, inPart, pruneTree, idRanges } from './scope.js';
 import { splitPane } from './split.js';
 import { spin } from './owl.js';
+import { allSections, folderModel } from './navall.js';
 
 let S = null;           // viewer state for the open entry
 let textView = null;
@@ -405,66 +406,10 @@ function toggleTick(name) {
   if (s.search.q && s.search.scoped) runSearch();
 }
 
-function secRow(sid, indent, label) {
-  const s = S;
-  const cur = s.tabs[s.active] && s.tabs[s.active].sid === sid;
-  return h('div', { class: 'trow' + (cur ? ' sel' : ''), style: { paddingLeft: (12 + indent) + 'px' }, onclick: () => openSection(sid), title: pathOf(sid) },
-    h('span', { class: 'lbl' }, label || labelOf(sid)));
-}
-
-// A ticked category's sections: plain sections first, then files bundled into collapsible folders.
+// A ticked category's sections: topic folders for the plain sections, then its files in folders that open onto
+// files (the model the Columns theme shows too). A category with few files shows its folders open.
 function members(L, cat) {
-  const s = S;
-  const ids = s.cats[cat] || [];
-  const b = bundle(ids.map((id) => ({ id, label: labelOf(id) })));
-  // logical sub-categories for the plain sections; duplicate names show their parent
-  const seen = new Map();
-  for (const it of b.plain) seen.set(it.label, (seen.get(it.label) || 0) + 1);
-  const label = (it) => (seen.get(it.label) > 1 ? `${it.label}  (in ${parentName(it.id)})` : it.label);
-  const topics = groupTopics(b.plain);
-  const folderRow = (key, name, count, depth, defaultOpen = false) => {
-    const open = defaultOpen ? !s.expanded.has('x' + key) : s.expanded.has(key);
-    const toggle = () => {
-      const k = defaultOpen ? 'x' + key : key;
-      s.expanded.has(k) ? s.expanded.delete(k) : s.expanded.add(k);
-      drawNavList();
-    };
-    L.append(h('div', { class: 'trow', style: { paddingLeft: (34 + depth * 14) + 'px' }, onclick: toggle },
-      h('span', { class: 'tw' }, open ? '▾' : '▸'), h('span', { class: 'lbl', style: { fontFamily: 'var(--font-ui)' } }, name),
-      h('span', { class: 'cnt' }, String(count))));
-    return open;
-  };
-  for (const g of topics.groups) {
-    const total = g.items.length + g.subs.reduce((n, x) => n + x.items.length, 0);
-    if (!folderRow(`t:${cat}:${g.name}`, g.name, total, 0)) continue;
-    for (const it of g.items) L.append(secRow(it.id, 34 + 14 + 16, label(it)));
-    for (const sub of g.subs) {
-      if (!folderRow(`t:${cat}:${g.name}:${sub.name}`, sub.name, sub.items.length, 1)) continue;
-      for (const it of sub.items) L.append(secRow(it.id, 34 + 28 + 16, label(it)));
-    }
-  }
-  if (topics.groups.length && topics.rest.length) {
-    if (folderRow(`t:${cat}:__other`, 'Other', topics.rest.length, 0)) for (const it of topics.rest) L.append(secRow(it.id, 34 + 14 + 16, label(it)));
-  } else {
-    for (const it of topics.rest) L.append(secRow(it.id, 34, label(it)));
-  }
-  const files = ids.length - b.plain.length;
-  const openByDefault = files <= 15;
-  const draw = (f, depth) => {
-    const key = `b:${cat}:${f.path}`;
-    const open = openByDefault ? !s.expanded.has('x' + key) : s.expanded.has(key);
-    const toggle = () => {
-      if (openByDefault) { s.expanded.has('x' + key) ? s.expanded.delete('x' + key) : s.expanded.add('x' + key); }
-      else { s.expanded.has(key) ? s.expanded.delete(key) : s.expanded.add(key); }
-      drawNavList();
-    };
-    L.append(h('div', { class: 'trow', style: { paddingLeft: (34 + depth * 14) + 'px' }, onclick: toggle, title: f.path },
-      h('span', { class: 'tw' }, open ? '▾' : '▸'), h('span', { class: 'lbl' }, f.name + '/'), h('span', { class: 'cnt' }, String(f.count))));
-    if (!open) return;
-    for (const sub of f.folders) draw(sub, depth + 1);
-    for (const file of f.files) L.append(secRow(file.id, 34 + (depth + 1) * 14 + 16, file.name));
-  };
-  for (const f of b.folders) draw(f, 0);
+  drawModel(L, categoryChildren(cat), 1);
 }
 
 function drawNavList() {
@@ -536,33 +481,45 @@ function drawNavList() {
       L.append(more);
     }
   }
-  // all sections
-  L.append(h('div', { class: 'group' }, 'All sections', h('span', { class: 'muted', style: { fontWeight: 400 } }, `${s.keep ? [...s.nodes.keys()].filter(s.keep).length : S.nodes.size}`)));
-  const walk = (nodes, depth) => {
-    for (let n of nodes) {
-      if (n.kind === 'folder') {
-        let name = n.name;
-        while (n.children && n.children.length === 1 && n.children[0].kind === 'folder') { n = n.children[0]; name += '/' + n.name; }
-        if (name !== n.name) n = { ...n, name };
-      }
-      const kids = n.children || [];
-      const key = n.id !== null ? 'n' + n.id : 'f' + depth + n.name;
-      const open = s.expanded.has(key);
-      const isSel = n.id !== null && s.tabs[s.active] && s.tabs[s.active].sid === n.id;
-      const row = h('div', { class: 'trow' + (isSel ? ' sel' : ''), style: { paddingLeft: (12 + depth * 14) + 'px' }, title: n.path || n.name },
-        h('span', { class: 'tw' }, kids.length ? (open ? '▾' : '▸') : ''),
-        h('span', { class: 'lbl' }, n.name || '(unnamed)'),
-        n.id === null ? h('span', { class: 'cnt' }, String(kids.length)) : null);
-      row.onclick = () => {
-        if (kids.length && (n.id === null || open === false)) { open ? s.expanded.delete(key) : s.expanded.add(key); }
-        if (n.id !== null) openSection(n.id); else drawNavList();
-      };
-      row.querySelector('.tw').onclick = (e) => { e.stopPropagation(); open ? s.expanded.delete(key) : s.expanded.add(key); drawNavList(); };
-      L.append(row);
-      if (open) walk(kids, depth + 1);
-    }
-  };
-  walk(s.viewTree, 0);
+  // all sections: by topic or in the cpinfo's order (the same model as the Columns theme)
+  L.append(h('div', { class: 'group' }, 'All sections', allOrderSwitch(),
+    h('span', { class: 'muted', style: { fontWeight: 400 } }, `${s.keep ? [...s.nodes.keys()].filter(s.keep).length : S.nodes.size}`)));
+  drawModel(L, allSections(s.viewTree, allOrder()), 0);
+}
+
+const allOrder = () => (prefs.get().allOrder === 'cpinfo' ? 'cpinfo' : 'topics');
+
+// Topics / cpinfo order, remembered per browser
+function allOrderSwitch() {
+  const pick = (mode, label, tip) => h('button', { class: 'btn link all-order' + (allOrder() === mode ? ' cur' : ''), type: 'button', title: tip,
+    'aria-pressed': String(allOrder() === mode), onclick: (e) => { e.stopPropagation(); prefs.set({ allOrder: mode }); drawNavList(); } }, label);
+  return h('span', { class: 'all-orders' }, pick('topics', 'Topics', 'Group the sections by topic, the way the categories do'), ' · ',
+    pick('cpinfo', 'cpinfo order', 'The sections in the order the cpinfo has them'));
+}
+
+// A navigator model (navall.js) as rows: folders open and close, a section opens in a tab (and shows its subsections)
+function drawModel(L, nodes, depth) {
+  const s = S;
+  for (const n of nodes) {
+    const kids = n.children;
+    // a defaultOpen node (a small category's folders) remembers being closed instead of being opened
+    const k = n.defaultOpen ? 'x' + n.key : n.key;
+    const open = n.defaultOpen ? !s.expanded.has(k) : s.expanded.has(k);
+    const isSel = n.sid !== undefined && s.tabs[s.active] && s.tabs[s.active].sid === n.sid;
+    const toggle = () => { s.expanded.has(k) ? s.expanded.delete(k) : s.expanded.add(k); };
+    const row = h('div', { class: 'trow' + (isSel ? ' sel' : '') + (n.sid === undefined ? ' tfolder' : ''), style: { paddingLeft: (12 + depth * 12) + 'px' },
+      title: n.title || n.label },
+    h('span', { class: 'tw' }, kids ? (open ? '▾' : '▸') : ''),
+    h('span', { class: 'lbl' }, n.label),
+    n.sid === undefined && n.count ? h('span', { class: 'cnt' }, String(n.count)) : null);
+    row.onclick = () => {
+      if (kids && (n.sid === undefined || !open)) toggle();
+      if (n.sid !== undefined) openSection(n.sid); else drawNavList();
+    };
+    row.querySelector('.tw').onclick = (e) => { e.stopPropagation(); toggle(); drawNavList(); };
+    L.append(row);
+    if (open && kids) drawModel(L, kids, depth + 1);
+  }
 }
 
 
@@ -582,21 +539,11 @@ function categoryChildren(cat, ids = S.cats[cat] || []) {
   }
   if (topics.groups.length && topics.rest.length) out.push({ label: 'Other', key: `t:${cat}:__other`, children: topics.rest.map((it) => leaf(it)) });
   else out.push(...topics.rest.map((it) => leaf(it)));
-  const folder = (f) => ({ label: f.name + '/', key: `b:${cat}:${f.path}`, children: [...f.folders.map(folder), ...f.files.map((x) => leaf(x, x.name))] });
-  out.push(...b.folders.map(folder));
+  const files = ids.length - b.plain.length;
+  out.push(...b.folders.map((f) => ({ ...folderModel(f, `b:${cat}`), defaultOpen: files <= 15 })));
   const count = (n) => (n.children ? n.children.reduce((a, c) => a + count(c), 0) : 1);
   for (const n of out) if (n.children) n.count = count(n);
   return out;
-}
-
-function treeChildren(nodes) {
-  return nodes.map((n) => {
-    let node = n; let name = n.name || '(unnamed)';
-    if (n.kind === 'folder') while (node.children && node.children.length === 1 && node.children[0].kind === 'folder') { node = node.children[0]; name += '/' + node.name; }
-    const kids = node.children || [];
-    return { label: name, sid: node.id !== null ? node.id : undefined, key: 'n' + (node.id ?? name), count: kids.length || undefined,
-      children: kids.length ? () => treeChildren(kids) : undefined };
-  });
 }
 
 // Columns theme: the same model as Finder-style columns (pick to drill in; tick to filter).
@@ -631,13 +578,13 @@ function drawColumns(L) {
       col0.append(more);
     }
   }
-  col0.append(h('div', { class: 'group' }, 'All sections'));
+  col0.append(h('div', { class: 'group' }, 'All sections', allOrderSwitch()));
   col0.append(h('div', { class: 'trow' + (s.colPath[0] === 'all' ? ' sel' : ''), onclick: () => { s.colPath = ['all']; drawNavList(); } },
     h('span', { class: 'lbl' }, 'All sections'), h('span', { class: 'cnt' }, String(s.nodes.size)), h('span', { class: 'tw' }, '›')));
   cols.append(col0);
   // following columns
   let items = null;
-  if (s.colPath[0] === 'all') items = treeChildren(s.viewTree);
+  if (s.colPath[0] === 'all') items = allSections(s.viewTree, allOrder());
   else if (s.colPath[0] === 'ticked') items = categoryChildren('__ticked', tickedSections());
   let depth = 1;
   while (items) {

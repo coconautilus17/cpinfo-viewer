@@ -9,13 +9,16 @@ export const TOPICS = [
   ['Disk and storage', /^(df |du |raid|raidconfig|lsiutil|smartctl|fdisk|parted|lvs|pvs|vgs|lvdisplay|mount|\/proc\/mdstat|Hard Drive|Directory listing|Listing file attributes)/i],
   ['Memory', /(^free |Memory Information|meminfo|slabinfo|vmstat -m|^swap|Kernel memory|fw ctl pstat)/i],
   ['CPU and processes', /^(top |ps |vmstat|Additional Cpu|cpuinfo|fw ctl multik|fw affinity|CoreXL|mpstat|Interrupts|Dynamic split|Hyperflow|Heavy Conn|FW User\/Kernel space|CPWD|cpwd_admin)/i],
-  ['Hardware and platform', /^(OS Assets|System's Hardware|List PCI|lspci|dmidecode|show version|show sysenv|.*sensors|Additional System information|uname|hostid|\/etc\/sysconfig\/hwconf|dmesg|\/bin\/dmesg)/i],
+  ['Hardware and platform', /^(OS Assets|System's Hardware|List PCI|lspci|dmidecode|show version|show sysenv|System Information|.*sensors|Additional System information|uname|hostid|\/etc\/sysconfig\/hwconf|dmesg|\/bin\/dmesg)/i],
   ['Versions and hotfixes', /(Version Information|versions?$|Hotfix|Compatibility Pkgs|cpvinfo|JAR versions|Package Repository)/i],
   ['Firewall and acceleration', /^(FireWall-1 Status|fwaccel|SecureXL|fw stat|fw tab|FireWall-1 Tables|FireWall-1 Connections|FW-1 |SIM |sim |ipsctl|CP Status - (FW|OS))/i],
+  ['Blades and features', /^(DLP|FloodGate|IoT|AFW|SDWAN|SAM Information|Anti[- ]|IPS\b|Threat|URL Filtering|Identity|Mobile Access|Content Awareness|Application Control)/i],
   ['Cluster', /(cphaprob|cphastop|High Availability|ClusterXL|\bcxl\b)/i],
   ['Licenses', /(License|cplic|Product keys|licensing)/i],
-  ['Management and API', /(api status|^cpm|^fwm|Solr|postgres|SmartEvent|Log configur|mgmt_cli|cpca)/i],
+  ['Management and API', /(api status|^cpm|^fwm|Solr|postgres|SmartEvent|Log configur|mgmt_cli|cpca|^Java)/i],
   ['VPN', /(CP Status - VPN|vpn |\bike\b|tunnel|Encryption Domains)/i],
+  ['Check Point status and tools', /^(CP components|CP Status$|cpinfo statistics|CPD_SCHED|Deployment Agent|Checksum report|HCP|hcp |CPview|IDA Table|User Upload|.*daipconf)/i],
+  ['Cloud and CloudGuard', /(azure|\baws\b|\bgcp\b|cloud|vsec|\bCME\b|autoprov|nslookup management)/i],
   ['Logs', /(^\/var\/log|\.elg$|\blog\b)/i],
 ];
 

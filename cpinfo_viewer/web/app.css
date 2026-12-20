@@ -574,3 +574,10 @@ body { font-variant-numeric: tabular-nums; }
 .lib-type { display: inline-flex; flex-direction: column; gap: 1px; }
 .lib-type .lib-plat { font-size: 11.5px; color: var(--muted); white-space: nowrap; }
 .lib-table td:nth-child(4) { min-width: 19ch; }
+
+/* All sections: Topics / cpinfo order */
+.group .all-orders { font-weight: 400; font-size: 11.5px; margin-left: auto; margin-right: 8px; white-space: nowrap; color: var(--muted); }
+.group .all-order { padding: 0; font-size: inherit; color: var(--muted); text-decoration: none; }
+.group .all-order.cur { color: var(--ink); font-weight: 600; }
+.group .all-order:hover { text-decoration: underline; }
+.group .btn.link.all-order { background: none; border: 0; box-shadow: none; min-height: 0; height: auto; border-radius: 0; }

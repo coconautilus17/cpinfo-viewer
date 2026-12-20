@@ -33,16 +33,14 @@ export function bundle(items) {
     }
     node.files.push({ ...it, name: parts[parts.length - 1] || it.label });
   }
-  const finish = (node, top) => {
-    let name = top ? '/' + node.name : node.name;
-    let cur = node;
-    while (cur.dirs.size === 1 && cur.files.length === 0) {   // merge single-child chains
-      const [only] = cur.dirs.values();
-      name += '/' + only.name;
-      cur = only;
-    }
-    const folders = [...cur.dirs.values()].sort((a, b) => a.name.localeCompare(b.name)).map((d) => finish(d, false));
-    let files = cur.files.slice().sort((a, b) => a.name.localeCompare(b.name));
+  // A folder that holds no files of its own gets no row: its subfolders come up in its place with the joined path,
+  // so every folder row has files in it and the first expansion already shows some (chains and branches alike).
+  const byName = (a, b) => a.name.localeCompare(b.name);
+  const lift = (node, prefix) => {
+    const name = prefix + node.name;
+    if (node.files.length === 0) return [...node.dirs.values()].sort(byName).flatMap((d) => lift(d, name + '/'));
+    const folders = [...node.dirs.values()].sort(byName).flatMap((d) => lift(d, ''));
+    let files = node.files.slice().sort(byName);
     if (files.length > EXT_GROUP_MIN_FILES) {
       const byExt = new Map();
       for (const f of files) {
@@ -53,14 +51,14 @@ export function bundle(items) {
       }
       const groups = [...byExt.entries()].filter(([ext, fs]) => ext && fs.length >= EXT_GROUP_MIN_SIZE)
         .sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]));
-      for (const [ext, fs] of groups) folders.push({ name: '*' + ext, path: cur.path + '/*' + ext, folders: [], files: fs, count: fs.length });
+      for (const [ext, fs] of groups) folders.push({ name: '*' + ext, path: node.path + '/*' + ext, folders: [], files: fs, count: fs.length });
       const grouped = new Set(groups.flatMap(([, fs]) => fs));
       files = files.filter((f) => !grouped.has(f));
     }
     const count = files.length + folders.reduce((n, f) => n + f.count, 0);
-    return { name, path: cur.path, folders, files, count };
+    return [{ name, path: node.path, folders, files, count }];
   };
-  const folders = [...root.dirs.values()].sort((a, b) => a.name.localeCompare(b.name)).map((d) => finish(d, true));
+  const folders = [...root.dirs.values()].sort(byName).flatMap((d) => lift(d, '/'));
   return { plain, folders };
 }
 
