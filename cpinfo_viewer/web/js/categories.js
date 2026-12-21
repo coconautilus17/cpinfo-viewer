@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { h, put, clear, debounce, toast, dialog, prefs, fmtDate } from './util.js';
+import { h, put, clear, debounce, toast, toastError, dialog, prefs, fmtDate } from './util.js';
 import { refreshProfiles } from './app.js';
 import { splitPane } from './split.js';
 
@@ -198,12 +198,12 @@ function select(cat, builtin, isNew) {
       c.prof = await api.profile(c.prof.name);
       c.sel = { cat: c.prof.effective.categories.find((x) => x.name === cat.name), builtin: false, isNew: false };
       draw();
-    } catch (e) { toast(e.message, 4000); }
+    } catch (e) { toastError(e.message, e.debug); }
   };
   const remove = async () => {
     const ok = await dialog('Delete this category?', h('p', {}, `${cur.name} is removed from profile ${c.prof.name}. History keeps the old version.`), [['Cancel', false], ['Delete', true, 'primary']]);
     if (!ok) return;
-    try { await api.deleteCategory(c.prof.name, cur.name, c.prof.version); c.prof = await api.profile(c.prof.name); c.sel = null; draw(); } catch (e) { toast(e.message); }
+    try { await api.deleteCategory(c.prof.name, cur.name, c.prof.version); c.prof = await api.profile(c.prof.name); c.sel = null; draw(); } catch (e) { toastError(e.message, e.debug); }
   };
   const duplicate = async () => {
     if (c.prof.readonly) { toast('Default is read-only: make a profile first (New profile).'); return; }
@@ -277,20 +277,20 @@ async function newProfile() {
     await refreshProfiles(name.value.trim());
     render(clear(c.root), c.ctx);
     toast(from.value === 'default' ? `Created ${name.value.trim()}.` : `Created ${name.value.trim()} as a copy of ${from.value}.`, 3000);
-  } catch (e) { toast(e.message, 4000); }
+  } catch (e) { toastError(e.message, e.debug); }
 }
 
 async function renameProfile() {
   const c = C;
   const name = h('input', { class: 'field', value: c.prof.name, 'aria-label': 'New name' });
   if (!(await dialog('Rename profile', name, [['Cancel', false], ['Rename', true, 'primary']]))) return;
-  try { await api.renameProfile(c.prof.name, name.value.trim()); await refreshProfiles(name.value.trim()); render(clear(c.root), c.ctx); } catch (e) { toast(e.message); }
+  try { await api.renameProfile(c.prof.name, name.value.trim()); await refreshProfiles(name.value.trim()); render(clear(c.root), c.ctx); } catch (e) { toastError(e.message, e.debug); }
 }
 
 async function deleteProfile() {
   const c = C;
   if (!(await dialog('Delete profile?', h('p', {}, `Profile ${c.prof.name} and its history are deleted for everyone.`), [['Cancel', false], ['Delete', true, 'primary']]))) return;
-  try { await api.deleteProfile(c.prof.name); await refreshProfiles('default'); render(clear(c.root), c.ctx); } catch (e) { toast(e.message); }
+  try { await api.deleteProfile(c.prof.name); await refreshProfiles('default'); render(clear(c.root), c.ctx); } catch (e) { toastError(e.message, e.debug); }
 }
 
 async function historyDlg() {
@@ -301,7 +301,7 @@ async function historyDlg() {
     list.length ? list.map((v) => h('label', { class: 'check', style: { padding: '4px 0' } },
       h('input', { type: 'radio', name: 'ver', onchange: () => { pick = v.version; } }), `Version ${v.version}, ${fmtDate(v.saved_at)}`)) : h('div', { class: 'muted' }, 'No saved versions yet.'));
   if (!(await dialog('Profile history', box, [['Close', false], ['Restore selected', true, 'primary']])) || !pick) return;
-  try { await api.restore(c.prof.name, pick); toast(`Restored version ${pick} (saved as a new version).`); render(clear(c.root), c.ctx); } catch (e) { toast(e.message); }
+  try { await api.restore(c.prof.name, pick); toast(`Restored version ${pick} (saved as a new version).`); render(clear(c.root), c.ctx); } catch (e) { toastError(e.message, e.debug); }
 }
 
 async function importDlg() {
@@ -312,5 +312,5 @@ async function importDlg() {
   [['Cancel', false], ['Import', true, 'primary']]))) return;
   const files = {};
   for (const f of input.files) files[f.name] = await f.text();
-  try { await api.importProfile(c.prof.name, files); toast('Imported.'); render(clear(c.root), c.ctx); } catch (e) { toast(e.message, 4000); }
+  try { await api.importProfile(c.prof.name, files); toast('Imported.'); render(clear(c.root), c.ctx); } catch (e) { toastError(e.message, e.debug); }
 }

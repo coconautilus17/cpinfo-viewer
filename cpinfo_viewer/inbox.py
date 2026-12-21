@@ -10,6 +10,7 @@ import logging
 import threading
 from pathlib import Path
 
+from . import actions
 from .library import Library
 
 log = logging.getLogger("cpinfo_viewer.inbox")
@@ -42,9 +43,9 @@ class Watcher:
                     e = self.lib.adopt(p.name, p, note="imported from inbox")
                     imported.append(e.id)
                     current.pop(p.name, None)
-                    log.info("inbox: imported %s as %s", p.name, e.id)
-                except Exception:  # noqa: BLE001
-                    log.exception("inbox: could not import %s", p.name)
+                    actions.ok("inbox", e.id, type=actions.ext(p.name), bytes=sig[0], file=actions.name(p.name))
+                except Exception as ex:  # noqa: BLE001
+                    actions.failed("inbox", "-", ex, type=actions.ext(p.name), file=actions.name(p.name))
                     failed = self.inbox / "failed"
                     failed.mkdir(exist_ok=True)
                     try:

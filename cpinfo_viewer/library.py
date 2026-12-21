@@ -9,6 +9,7 @@ import json
 import re
 import shutil
 import sqlite3
+import sys
 import threading
 import time
 import uuid
@@ -20,7 +21,7 @@ import logging
 from pathlib import Path
 from typing import BinaryIO, Callable, Literal
 
-from . import attached, logsources, machine
+from . import actions, attached, logsources, machine
 from .config import Settings
 from .cpview import is_cpview_name
 from .formats import FormatError, Materialized, materialize
@@ -165,7 +166,7 @@ class Library:
         for e in self.list():
             if e.expires_at and e.status != "indexing" and datetime.fromisoformat(e.expires_at) <= now:
                 self.delete(e.id)
-                log.info("retention: deleted %s (%s), added %s", e.id, e.nickname or e.filename, e.uploaded_at)
+                actions.ok("retention", e.id, added=e.uploaded_at, file=actions.name(e.filename))
                 gone.append(e.id)
         return gone
 
@@ -309,8 +310,12 @@ class Library:
         if not busy_ok and (e.status != "ready" or e.kind not in ("cpinfo", "collection")):
             raise NotReady("This entry is still being indexed (or failed); add logs once it is ready.")
         d = self.entry_dir(entry_id)
+        size = src.stat().st_size if src.exists() else None
         with self._attach_lock:          # two adds at once must not take the same number
-            logsources.store(d, logsources.next_n(d), filename, src, self.settings, kind_id=kind or None, host=host)
+            meta = logsources.store(d, logsources.next_n(d), filename, src, self.settings, kind_id=kind or None,
+                                    host=host)
+        actions.ok("attach", entry_id, type=actions.ext(filename), bytes=size, kind=(meta or {}).get("kind"),
+                   reindex="later" if not reindex else None, file=actions.name(filename))
         if reindex:
             with self._lock:
                 busy = self.get(entry_id).status == "indexing"
@@ -457,7 +462,7 @@ class Library:
             build_full(d / "index.db", progress)
             status = "ready"
         except Exception:  # noqa: BLE001 - shown as failed on the entry; the normal index still works
-            log.exception("full index failed for %s", entry_id)
+            actions.failed("full-index", entry_id, sys.exc_info()[1])
             remove_full(d / "index.db")
             status = "failed"
         if not d.exists():
@@ -526,6 +531,7 @@ class Library:
             return
         d = self.entry_dir(entry_id)
         result: dict = {}
+        t0 = time.monotonic()
         try:
             for p in d.glob("index*"):
                 p.unlink()
@@ -580,7 +586,11 @@ class Library:
         except _Done:
             pass
         except Exception as ex:  # noqa: BLE001 - any failure is shown to the user on the entry
-            result.update(status="failed", error=str(ex) or ex.__class__.__name__, search_status="")
+            result.update(status="failed", error=actions.message(ex), search_status="")
+            actions.failed("index", entry_id, ex, secs=f"{time.monotonic() - t0:.1f}")
+        else:
+            actions.ok("index", entry_id, kind=result.get("kind"), status=result.get("status"),
+                       secs=f"{time.monotonic() - t0:.1f}", sources=len(result.get("attachments") or []) or None)
         if not d.exists():
             return  # deleted while indexing
         with self._lock:
@@ -709,7 +719,8 @@ class Library:
             remove_full(d / "index.db")   # a full index of the old chunks would point at the wrong text
             build_search(d / "cpinfo.info", d / "index.db", progress)
             status = "ready"
-        except Exception:  # noqa: BLE001
+        except Exception as ex:  # noqa: BLE001 - shown as search failed on the entry; browsing still works
+            actions.failed("search", entry_id, ex)
             status = "failed"
         if not d.exists():
             return

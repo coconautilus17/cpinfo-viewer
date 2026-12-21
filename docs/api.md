@@ -510,6 +510,8 @@ The API tab and `/api/docs` describe each parameter and body; this list is the m
 | `GET /api/health` | Liveness, where the built-in rules come from, data folder problems, watchdog restarts (last 7 days) |
 | `GET /api/usage` | Disk used and number of cpinfos |
 | `GET /api/settings` | Server settings a client needs (retention days) |
+| `GET /api/actions` | The action log: last lines of `actions.log` (uploads, attaches, indexing, deletes, failures with their reason) and whether debug mode is on |
+| `PUT /api/actions/debug` | Debug mode on or off (`{"on": true}`): failures name the file, where the error was raised and a traceback; error answers carry `debug` |
 
 ### Library
 

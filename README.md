@@ -107,6 +107,10 @@ on their own.
   example a regex stuck on a pathological line, it is restarted automatically. Each open browser then shows a
   one-time pop-up with the time and the request that was running, and `watchdog.log` in the data folder records
   where each thread was stuck.
+- **Action log**: every upload, added log, index, re-index, delete and retention pass is one line in the server's
+  console (`docker logs`) and in `actions.log` in the data folder, failures with the reason. **Action log** in the
+  Library shows it. Lines carry entry ids, never file or host names; **Debug mode** there (or `CPV_DEBUG=1`) makes
+  failures verbose: the file name, where the error was raised and the full traceback.
 - The look (Theme, Colours, Day/Night) is per browser and changes only the layout, never the data.
 
 ### Viewer
@@ -294,6 +298,7 @@ machine-readable description.
 | `CPV_DEFAULTS_DIR` | not set | Folder of DiagnosticsView rule XMLs to use as the built-in profile |
 | `CPV_GLOBAL_DIR` | `cpinfo_viewer/global_profile` (container image: `/data/global_profile`) | Where the shared global profile is kept. A missing or empty folder is filled with the shipped profile on start |
 | `CPV_RETENTION_DAYS` | `15` | Delete cpinfos this many days after they were added (`0` keeps them forever). **Keep** in the Library pins one |
+| `CPV_DEBUG` | off | `1` starts in debug mode: failures in the action log and in error answers are verbose (also switchable in the Library's Action log) |
 | `CPV_WATCHDOG_SECONDS` | `30` | Restart the server when it stops responding this long, and report it (`0` turns the watchdog off) |
 
 ## Profiles

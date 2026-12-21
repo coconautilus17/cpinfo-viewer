@@ -1,5 +1,5 @@
 import { api } from './api.js';
-import { h, put, clear, debounce, toast, dialog, markedText, highlight, queryRegex, prefs } from './util.js';
+import { h, put, clear, debounce, toast, toastError, dialog, markedText, highlight, queryRegex, prefs } from './util.js';
 import { folderLayout, bundle, colPathAfterTick, nameMatches, contentGroups } from './folders.js';
 import { groupTopics } from './topics.js';
 import { TextView } from './textview.js';
@@ -119,7 +119,7 @@ async function detachPart(vsid) {
     await api.detachVs(s.id, vsid);
     toast(`VS ${vsid} is its own entry again.`);
     s.ctx.go('#/');
-  } catch (e) { toast(e.message); }
+  } catch (e) { toastError(e.message, e.debug); }
 }
 
 function drawVsxPicker() {
@@ -300,7 +300,7 @@ async function loadProfile() {
     s.gi = gi;
     s.profReadonly = prof.readonly;
     if (s.giEdit) s.giAll = await api.generalInfo(s.id, s.ctx.profile, true);
-  } catch (e) { toast(e.message); }
+  } catch (e) { toastError(e.message, e.debug); }
   drawGeneralInfo();
   drawNavList();
   if (s.search.q) runSearch();
@@ -669,7 +669,7 @@ async function reopenWhenReady(s) {
     await new Promise((r) => setTimeout(r, 1500));
     if (S !== s) return;
     const e = await api.entry(s.id).catch(() => null);
-    if (!e || e.status === 'failed') { toast(e ? e.error : 'The cpinfo is gone.'); return; }
+    if (!e || e.status === 'failed') { toastError(e ? e.error : 'The cpinfo is gone.'); return; }
     if (e.status === 'ready') { render(s.root, s.ctx, s.id, state); return; }
   }
 }
@@ -691,8 +691,8 @@ function attachLogs() {
     if (!fs.length) return;
     toast(fs.length === 1 ? `Adding ${fs[0].name}; the entry re-indexes and reopens when ready.` : `Adding ${fs.length} files; the entry re-indexes once and reopens when ready.`);
     let bad;
-    try { bad = await api.attachAll(s.id, fs); } catch (e) { toast(e.message); return; }
-    if (bad.length) toast('Not added: ' + bad.join('; '));
+    try { bad = await api.attachAll(s.id, fs); } catch (e) { toastError(e.message, e.debug); return; }
+    if (bad.length) toastError('Not added: ' + bad.join('; '), bad.details.join('\n\n') || undefined);
     if (bad.length === fs.length) return;
     spin();
     reopenWhenReady(s);
@@ -703,7 +703,7 @@ function attachLogs() {
 async function detachLogs(a) {
   const s = S;
   if (!await dialog('Remove logs', h('p', {}, `Remove ${a.name} from this entry? It re-indexes without them.`), [['Cancel', false], ['Remove', true]])) return;
-  try { await api.detach(s.id, a.n); } catch (e) { toast(e.message); return; }
+  try { await api.detach(s.id, a.n); } catch (e) { toastError(e.message, e.debug); return; }
   reopenWhenReady(s);
 }
 
@@ -711,7 +711,7 @@ async function toggleGiEdit() {
   const s = S;
   s.giEdit = !s.giEdit;
   if (s.giEdit) {
-    try { s.giAll = await api.generalInfo(s.id, s.ctx.profile, true); } catch (e) { toast(e.message); s.giEdit = false; }
+    try { s.giAll = await api.generalInfo(s.id, s.ctx.profile, true); } catch (e) { toastError(e.message, e.debug); s.giEdit = false; }
   }
   if (S === s) drawGeneralInfo();
 }
@@ -727,7 +727,7 @@ function giCheck(tab, label, hidden) {
       if (S !== s) return;
       s.gi = gi; s.giAll = all;
       drawGeneralInfo();
-    } catch (e) { box.checked = !box.checked; toast(e.message, 4000); }
+    } catch (e) { box.checked = !box.checked; toastError(e.message, e.debug); }
   };
   return box;
 }
@@ -952,6 +952,6 @@ async function share() {
     await dialog('Share this view', h('div', { style: { display: 'grid', gap: '8px' } },
       h('p', { style: { margin: 0 } }, 'Opens this cpinfo with the same tabs, ticked categories, search, scroll position and highlighted lines.'),
       h('div', { class: 'row', style: { flexWrap: 'nowrap' } }, input, copy)), [['Close', true]]);
-  } catch (e) { toast(e.message); }
+  } catch (e) { toastError(e.message, e.debug); }
 }
 

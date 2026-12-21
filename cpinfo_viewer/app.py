@@ -21,7 +21,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import cpview, policy, sqlite_view, topology, watchdog
+from . import actions, cpview, policy, sqlite_view, topology, watchdog
 from .config import Settings
 from .formats import FormatError
 from .index import SearchNotReady
@@ -122,6 +122,10 @@ class NewShare(BaseModel):
     state: dict = Field(default_factory=dict, description="Page state the link reopens (opaque to the server)")
 
 
+class DebugSwitch(BaseModel):
+    on: bool = Field(description="true: verbose failures; false: normal")
+
+
 def _attachment(name: str) -> dict:
     return {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}"}
 
@@ -133,6 +137,7 @@ def _attach(mw, app):
 
 def create_app(settings: Settings) -> FastAPI:
     settings.data_dir.mkdir(parents=True, exist_ok=True)
+    actions.setup(settings.data_dir, settings.debug)
     state: dict = {}
     inflight = watchdog.InflightMiddleware(None) if settings.watchdog_child else None
 
@@ -189,7 +194,11 @@ def create_app(settings: Settings) -> FastAPI:
     # ---------- errors ----------
     def _err(status: int):
         async def handler(_req, exc):
-            return JSONResponse({"error": str(exc).strip("'\"") or exc.__class__.__name__}, status_code=status)
+            body = {"error": str(exc).strip("'\"") or exc.__class__.__name__}
+            tb = actions.trace(exc)
+            if tb:
+                body["debug"] = tb
+            return JSONResponse(body, status_code=status)
         return handler
 
     app.add_exception_handler(NotReady, _err(409))
@@ -265,12 +274,21 @@ def create_app(settings: Settings) -> FastAPI:
         once with status indexing; poll GET /api/entries/{eid} until status is ready (browsing) and
         search_status is ready (search)."""
         started = datetime.now(timezone.utc).isoformat(timespec="microseconds")
-        tmp = await receive(request)
         try:
-            e = await run_in_threadpool(lib().adopt, filename, tmp, nickname=nickname, case_number=case_number, note=note)
-        finally:
-            tmp.unlink(missing_ok=True)
-        return {**asdict(e), "joined": e.uploaded_at < started}
+            tmp = await receive(request)
+            size = tmp.stat().st_size
+            try:
+                e = await run_in_threadpool(lib().adopt, filename, tmp, nickname=nickname, case_number=case_number,
+                                            note=note)
+            finally:
+                tmp.unlink(missing_ok=True)
+        except Exception as ex:
+            actions.failed("upload", "-", ex, type=actions.ext(filename), file=actions.name(filename))
+            raise
+        joined = e.uploaded_at < started
+        actions.ok("upload", e.id, type=actions.ext(filename), bytes=size, joined="yes" if joined else None,
+                   case="yes" if case_number.strip() else None, file=actions.name(filename))
+        return {**asdict(e), "joined": joined}
 
     @app.post("/api/entries/{eid}/attachments", status_code=201, openapi_extra={"requestBody": {"required": True,
               "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}},
@@ -286,23 +304,31 @@ def create_app(settings: Settings) -> FastAPI:
         only stores it (the entry stays ready, unchanged): to add several, send all but the last that way. The entry
         re-indexes (status indexing until done) and lists it in attachments. 400 when the archive is unusable or
         not the forced kind, 409 while the entry is still indexing."""
-        lib().get(eid)
-        tmp = await receive(request)
         try:
-            e = await run_in_threadpool(lib().attach, eid, filename, tmp, kind or None, host, reindex)
-        finally:
-            tmp.unlink(missing_ok=True)
+            lib().get(eid)
+            tmp = await receive(request)
+            try:
+                e = await run_in_threadpool(lib().attach, eid, filename, tmp, kind or None, host, reindex)
+            finally:
+                tmp.unlink(missing_ok=True)
+        except Exception as ex:
+            actions.failed("attach", eid, ex, type=actions.ext(filename), kind=kind, file=actions.name(filename))
+            raise
         return asdict(e)
 
     @app.delete("/api/entries/{eid}/attachments/{n}")
     def detach(eid: str, n: int):
         """Remove attachment n (its n field in attachments) and re-index the entry without it (400 for 0: a collection entry's own upload)."""
-        return asdict(lib().detach(eid, n))
+        e = lib().detach(eid, n)
+        actions.ok("detach", eid, source=n)
+        return asdict(e)
 
     @app.post("/api/entries/{eid}/vs/{vsid}/detach")
     def detach_vs(eid: str, vsid: int):
         """Take VS vsid out of this VSX box entry: it becomes its own library entry (returned) and stays apart."""
-        return asdict(lib().detach_vs(eid, vsid))
+        new = lib().detach_vs(eid, vsid)
+        actions.ok("detach-vs", eid, vs=vsid, new=new.id)
+        return asdict(new)
 
     @app.get("/api/entries/{eid}")
     def get_entry(eid: str):
@@ -316,6 +342,20 @@ def create_app(settings: Settings) -> FastAPI:
         e = lib().update(eid, **body.model_dump(exclude_unset=True))
         return asdict(e)
 
+    @app.get("/api/actions")
+    def action_log(lines: int = 300):
+        """The action log: the last lines (default 300) of actions.log in the data folder, one line per upload,
+        attach, index, re-index, delete and retention pass, failures with their reason. debug: whether failures are
+        verbose (file names, where the error was raised, tracebacks)."""
+        return {"debug": actions.debug(), "lines": actions.tail(min(max(lines, 1), 5000)),
+                "file": str((settings.data_dir / actions.FILE).resolve())}
+
+    @app.put("/api/actions/debug")
+    def action_debug(body: DebugSwitch):
+        """Switch debug mode: failures in the action log carry the file name, where the error was raised and a
+        traceback, and API error answers carry the traceback (field debug). Lasts across restarts."""
+        return {"debug": actions.set_debug(body.on)}
+
     @app.get("/api/settings")
     def server_settings():
         """Server settings a client may need (retention days)."""
@@ -325,12 +365,14 @@ def create_app(settings: Settings) -> FastAPI:
     def delete_entry(eid: str):
         """Delete a cpinfo and everything built from it."""
         lib().delete(eid)
+        actions.ok("delete", eid)
         return Response(status_code=204)
 
     @app.post("/api/entries/{eid}/reindex", status_code=202)
     def reindex(eid: str):
         """Rebuild a cpinfo's index from the stored original (after an upgrade changed the parser)."""
         lib().reindex(eid)
+        actions.ok("reindex", eid)
         return asdict(lib().get(eid))
 
     @app.post("/api/entries/{eid}/full-index", status_code=202)

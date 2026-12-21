@@ -109,6 +109,27 @@ export function toast(msg, ms, action) {
   setTimeout(() => t.remove(), ms || (action ? 10000 : 2200));
 }
 
+// An error stays until it can be read: 12 s, paused while the pointer is on it, with a close button and, when the
+// server sent a traceback (debug mode), Details. Several stack instead of covering each other.
+export const ERROR_MS = 12000;
+export function toastError(msg, detail) {
+  let stack = document.querySelector('.toast-stack');
+  if (!stack) { stack = h('div', { class: 'toast-stack' }); document.body.append(stack); }
+  let timer = 0;
+  const done = () => { clearTimeout(timer); t.remove(); if (!stack.children.length) stack.remove(); };
+  const arm = (ms) => { clearTimeout(timer); timer = setTimeout(done, ms); };
+  const t = h('div', { class: 'toast error', role: 'alert' },
+    h('span', { class: 'toast-msg' }, msg),
+    detail ? h('button', { class: 'btn small toast-action', type: 'button',
+      onclick: () => { done(); dialog('Error details', h('pre', { class: 'error-detail' }, detail), [['Close', null]]); } }, 'Details') : null,
+    h('button', { class: 'btn small toast-close', type: 'button', 'aria-label': 'Dismiss', title: 'Dismiss', onclick: done }, '\u00d7'));
+  t.addEventListener('mouseenter', () => clearTimeout(timer));
+  t.addEventListener('mouseleave', () => arm(4000));
+  stack.append(t);
+  arm(ERROR_MS);
+  return t;
+}
+
 export function dialog(title, body, buttons) {
   return new Promise((resolve) => {
     const back = h('div', { class: 'dlg-back' });

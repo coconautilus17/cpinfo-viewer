@@ -1,7 +1,8 @@
 // Library page. The data and every action (open, download, edit, re-index, delete, extras, upload, find) are
 // shared; each theme lays them out its own way (LAYOUTS). Functions are identical in every theme.
 import { api } from './api.js';
-import { h, clear, debounce, fmtBytes, fmtDate, toast, dialog, prefs } from './util.js';
+import { h, clear, debounce, fmtBytes, fmtDate, toast, toastError, ERROR_MS, dialog, prefs } from './util.js';
+import { showActionLog } from './actionlog.js';
 import { spin } from './owl.js';
 
 let timer = null;
@@ -154,12 +155,12 @@ export function render(root, ctx) {
         label.textContent = r.joined ? `${f.name}: logs added to ${r.nickname || r.filename} (case ${r.case_number}), re-indexing`
           : `${f.name}: uploaded, indexing`;
         added++;
-      } catch (e) { label.textContent = `${f.name}: ${e.message}`; failed = true; }
+      } catch (e) { label.textContent = `${f.name}: ${e.message}`; toastError(`${f.name}: ${e.message}`, e.debug); failed = true; }
       await refresh();
     }
     if (added) spin();
     if (!failed && nick.value === fields.nickname && caseNo.value === fields.case_number) { nick.value = ''; caseNo.value = ''; }
-    setTimeout(() => progress.classList.add('hidden'), 3000);
+    setTimeout(() => progress.classList.add('hidden'), failed ? ERROR_MS : 3000);
   }
 
   const search = h('input', { class: 'field lib-search', placeholder: 'Find by nickname, case #, host, version, notes', 'aria-label': 'Search the library', value: S.query });
@@ -174,7 +175,7 @@ export function render(root, ctx) {
     h('button', { class: 'btn small', type: 'button', onclick: stop(() => edit(m.e)) }, 'Edit'),
     retentionDays > 0 ? h('button', { class: 'btn small' + (m.keep ? ' on' : ''), type: 'button', 'aria-pressed': String(m.keep),
       title: m.keep ? 'Kept: retention will not delete it. Click to let it expire again.' : `Keep it past the ${retentionDays}-day retention`,
-      onclick: stop(async () => { try { await api.patchEntry(m.id, { keep: !m.keep }); } catch (err) { toast(err.message); } refresh(); }) }, m.keep ? 'Unkeep' : 'Keep') : null,
+      onclick: stop(async () => { try { await api.patchEntry(m.id, { keep: !m.keep }); } catch (err) { toastError(err.message, err.debug); } refresh(); }) }, m.keep ? 'Unkeep' : 'Keep') : null,
     m.statusClass === 'failed' ? h('button', { class: 'btn small', type: 'button', onclick: stop(async () => { await api.reindex(m.id); refresh(); }) }, 'Re-index') : null,
     m.canFull && (m.full === '' || m.full === 'failed') ? h('button', { class: 'btn small', type: 'button',
       title: 'Faster "contains" and regex search for this cpinfo, at the cost of more disk. Use only when needed.',
@@ -193,9 +194,9 @@ export function render(root, ctx) {
       toast(fs.length === 1 ? `Adding ${fs[0].name}; the entry re-indexes.` : `Adding ${fs.length} files; the entry re-indexes once.`);
       try {
         const bad = await api.attachAll(m.id, fs);
-        if (bad.length) toast('Not added: ' + bad.join('; '));
+        if (bad.length) toastError('Not added: ' + bad.join('; '), bad.details.join('\n\n') || undefined);
         if (bad.length < fs.length) spin();
-      } catch (err) { toast(err.message); }
+      } catch (err) { toastError(err.message, err.debug); }
       refresh();
     };
     pick.click();
@@ -351,7 +352,8 @@ export function render(root, ctx) {
     const keepFocus = document.activeElement === search;
     clear(page);
     page.dataset.layout = layout;
-    usage.replaceChildren(usageText, retentionNote.textContent ? ' ' : '', retentionNote);
+    usage.replaceChildren(usageText, retentionNote.textContent ? ' ' : '', retentionNote, ' ',
+      h('button', { class: 'btn link small lib-actionlog', type: 'button', title: 'What the server did: uploads, added logs, indexing, deletes, and why something failed', onclick: showActionLog }, 'Action log'));
     if (storageProblems.length) {
       page.append(h('div', { class: 'lib-banner', role: 'alert' }, h('b', {}, 'Uploads will fail: the server cannot write its data folder.'),
         storageProblems.map((m) => h('div', { class: 'mono' }, m))));
@@ -363,7 +365,7 @@ export function render(root, ctx) {
   window.addEventListener('cpv-theme', onTheme);
 
   async function refresh() {
-    try { entries = await api.entries(S.query); } catch (e) { toast(e.message); return; }
+    try { entries = await api.entries(S.query); } catch (e) { toastError(e.message, e.debug); return; }
     api.usage().then((u) => { usageText.textContent = `${u.entries} cpinfos, ${fmtBytes(u.total_disk_bytes)} on disk`; }).catch(() => {});
     draw();
     const busy = entries.some((e) => e.status === 'indexing' || (e.status === 'ready' && e.search_status === 'building')
@@ -380,7 +382,7 @@ export function render(root, ctx) {
       h('label', {}, 'Nickname', n), h('label', {}, 'Case #', c), h('label', {}, 'Note', note)),
     [['Cancel', false], ['Save', true, 'primary']]);
     if (!ok) return;
-    try { await api.patchEntry(e.id, { nickname: n.value, case_number: c.value, note: note.value }); } catch (err) { toast(err.message); }
+    try { await api.patchEntry(e.id, { nickname: n.value, case_number: c.value, note: note.value }); } catch (err) { toastError(err.message, err.debug); }
     refresh();
   }
 
@@ -395,7 +397,7 @@ export function render(root, ctx) {
         + 'retention, removes it too.')),
     [['Cancel', false], ['Build full index', true, 'primary']]);
     if (!ok) return;
-    try { await api.buildFullIndex(e.id); } catch (err) { toast(err.message); }
+    try { await api.buildFullIndex(e.id); } catch (err) { toastError(err.message, err.debug); }
     refresh();
   }
 
@@ -404,7 +406,7 @@ export function render(root, ctx) {
       + 'with the normal index: word searches stay fast, "contains" and regex searches read the whole cpinfo again.'),
     [['Cancel', false], ['Remove full index', true, 'primary']]);
     if (!ok) return;
-    try { await api.removeFullIndex(e.id); } catch (err) { toast(err.message); }
+    try { await api.removeFullIndex(e.id); } catch (err) { toastError(err.message, err.debug); }
     refresh();
   }
 
@@ -412,7 +414,7 @@ export function render(root, ctx) {
     const ok = await dialog('Delete this cpinfo?', h('p', {}, `${e.nickname || e.filename} and its index will be removed from the server. Share links to it stop working.`),
       [['Cancel', false], ['Delete', true, 'primary']]);
     if (!ok) return;
-    try { await api.deleteEntry(e.id); } catch (err) { toast(err.message); }
+    try { await api.deleteEntry(e.id); } catch (err) { toastError(err.message, err.debug); }
     refresh();
   }
 

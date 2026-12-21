@@ -1,6 +1,6 @@
 // CPView history workspace: presets + explorer on the left, one chart per selected series on a shared time axis.
 import { api } from './api.js';
-import { h, clear, debounce, toast, dialog, prefs } from './util.js';
+import { h, clear, debounce, toast, toastError, dialog, prefs } from './util.js';
 import { drawChart, unitOf, fmtTime, seriesColor, CHART_MARGIN } from './charts.js';
 import { clampWin, zoomAt, panBy, toInput, fromInput } from './timewin.js';
 import { idFilter } from './idfilter.js';
@@ -193,14 +193,14 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
   }
   // put a section back as it was (Undo); this browser's order still holds its place
   async function putBack(sec) {
-    try { await api.putCpviewSection(profile, sec.name, sec); toast(`Restored ${sec.name}.`); } catch (e) { toast(e.message, 5000); }
+    try { await api.putCpviewSection(profile, sec.name, sec); toast(`Restored ${sec.name}.`); } catch (e) { toastError(e.message, e.debug); }
     await refresh();
   }
   async function restoreStarter() {
     try {
       const r = await api.restoreCpviewStarter(profile);
       toast(r.restored.length ? `Restored ${r.restored.length} starter section${r.restored.length === 1 ? '' : 's'}.` : 'Nothing to restore.', 4000);
-    } catch (e) { toast(e.message, 5000); }
+    } catch (e) { toastError(e.message, e.debug); }
     await refresh();
   }
   async function saveSection() {
@@ -229,7 +229,7 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
       await api.putCpviewSection(profile, target.value || sec.name, sec);
       toast(`Saved section ${sec.name}.`);
       await refresh();
-    } catch (e) { toast(e.message, 5000); }
+    } catch (e) { toastError(e.message, e.debug); }
   }
   async function removeSeries(secName, seriesName) {
     try {
@@ -240,7 +240,7 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
       else await api.deleteCpviewSection(profile, secName);
       toast(`Removed ${seriesName} from ${secName}.`, 0, ['Undo', () => putBack(before)]);
       await refresh();
-    } catch (e) { toast(e.message, 5000); }
+    } catch (e) { toastError(e.message, e.debug); }
   }
   // no confirmation: the toast's Undo puts it back (and Categories > History keeps every version)
   async function deleteSection(secName) {
@@ -250,7 +250,7 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
       await api.deleteCpviewSection(profile, secName);
       toast(`Deleted section ${secName}.`, 0, ['Undo', () => putBack(before)]);
       await refresh();
-    } catch (e) { toast(e.message, 5000); }
+    } catch (e) { toastError(e.message, e.debug); }
   }
 
   // ---------- right: charts ----------

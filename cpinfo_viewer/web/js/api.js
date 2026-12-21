@@ -8,8 +8,9 @@ async function req(method, url, body, raw = false) {
   const r = await fetch(url, opt);
   if (!r.ok) {
     let msg = r.status + ' ' + r.statusText;
-    try { const j = await r.json(); if (j.error) msg = j.error; } catch {}
-    const e = new Error(msg); e.status = r.status; throw e;
+    let debug;
+    try { const j = await r.json(); if (j.error) msg = j.error; debug = j.debug; } catch {}
+    const e = new Error(msg); e.status = r.status; e.debug = debug; throw e;
   }
   if (raw) return r;
   if (r.status === 204) return null;
@@ -35,7 +36,8 @@ export const api = {
       x.upload.onprogress = (e) => e.lengthComputable && onProgress && onProgress(e.loaded / e.total);
       x.onload = () => {
         let j = {}; try { j = JSON.parse(x.responseText); } catch {}
-        x.status < 300 ? resolve(j) : reject(new Error(j.error || x.statusText));
+        if (x.status < 300) { resolve(j); return; }
+        const e = new Error(j.error || x.statusText || `HTTP ${x.status}`); e.status = x.status; e.debug = j.debug; reject(e);
       };
       x.onerror = () => reject(new Error('Upload failed (network error).'));
       x.send(file);
@@ -82,14 +84,15 @@ export const api = {
   // Several log files at once: all but the last are only stored, the last re-indexes the entry once with all of them.
   // Returns the names that were refused, with why; when the last one is refused, the entry is re-indexed anyway.
   attachAll: async (id, files) => {
-    const refused = [];
+    const refused = [];   // "name: reason" per file; refused.details: the tracebacks (debug mode)
+    refused.details = [];
     let stored = 0;
     for (const [i, f] of [...files].entries()) {
       const last = i === files.length - 1;
       try {
         await req('POST', `${E(id)}/attachments?` + q({ filename: f.name, reindex: last ? undefined : 'false' }), f);
         stored++;
-      } catch (e) { refused.push(`${f.name}: ${e.message}`); if (last && stored) await req('POST', E(id) + '/reindex'); }
+      } catch (e) { refused.push(`${f.name}: ${e.message}`); if (e.debug) refused.details.push(`${f.name}\n${e.debug}`); if (last && stored) await req('POST', E(id) + '/reindex'); }
     }
     return refused;
   },
@@ -100,6 +103,8 @@ export const api = {
   policyDuplicates: (id) => req('GET', `${E(id)}/policy/duplicates`),
   policyRulebase: (id, name) => req('GET', `${E(id)}/policy/rulebase?` + q({ name })),
   settings: () => req('GET', '/api/settings'),
+  actions: (lines) => req('GET', '/api/actions?' + q({ lines })),
+  setDebug: (on) => req('PUT', '/api/actions/debug', { on }),
   createShare: (entry, state) => req('POST', '/api/shares', { entry, state }),
   share: (code) => req('GET', `/api/shares/${encodeURIComponent(code)}`),
 };

@@ -1,6 +1,6 @@
 import { api } from './api.js';
 import { watch as watchMotion } from './motion.js';
-import { prefs, toast, emit } from './util.js';
+import { prefs, toast, toastError, emit } from './util.js';
 import * as library from './library.js';
 import * as viewer from './viewer.js';
 import * as categories from './categories.js';
@@ -106,7 +106,7 @@ async function openShare(code) {
     for (const a of document.querySelectorAll('[data-nav]')) a.classList.toggle('on', a.dataset.nav === 'viewer');
     viewer.render(app, ctx, sh.entry, sh.state);
   } catch (e) {
-    toast(e.message);
+    toastError(e.message, e.debug);
     location.hash = '#/library';
   }
 }

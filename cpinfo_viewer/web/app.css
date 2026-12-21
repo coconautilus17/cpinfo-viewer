@@ -182,6 +182,21 @@ details.unstructured pre { margin: 0; font: 12px var(--font-mono); }
 .toast.has-action { display: flex; align-items: center; gap: 12px; }
 .toast-action { color: inherit; border-color: currentColor; background: transparent; }
 .toast { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); background: var(--sel); color: var(--sel-ink); padding: 8px 14px; z-index: 60; }
+.toast-stack { position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%); z-index: 61; display: flex; flex-direction: column; gap: 6px; width: max-content; max-width: min(720px, calc(100vw - 32px)); }
+.toast-stack .toast.error { position: static; transform: none; display: flex; align-items: flex-start; gap: 10px; border-left: 4px solid var(--acc); padding: 9px 10px 9px 12px; line-height: 1.4; }
+.toast.error .toast-msg { flex: 1; overflow-wrap: anywhere; white-space: pre-line; }
+.toast.error .toast-close { color: inherit; background: transparent; border-color: transparent; font-size: 16px; line-height: 1; padding: 0 4px; }
+.toast.error .toast-close:hover, .toast.error .toast-close:focus-visible { border-color: currentColor; }
+.error-detail { max-height: 60vh; overflow: auto; font: 12px/1.45 var(--font-mono); white-space: pre; background: var(--bg); border: 1px solid var(--soft); padding: 8px; margin: 0; }
+.dlg.dlg-wide { width: min(1000px, calc(100% - 32px)); }
+.actionlog { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.actionlog-bar { gap: 16px; flex-wrap: wrap; }
+.actionlog-bar label { gap: 6px; cursor: pointer; }
+.actionlog-bar .btn { margin-left: auto; }
+.actionlog-lines { height: min(60vh, 560px); overflow: auto; font-size: 12px; line-height: 1.5; background: var(--bg); border: 1px solid var(--soft); padding: 6px 8px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.actionlog-rec.failed { color: var(--ink); border-left: 3px solid var(--acc); padding-left: 6px; margin-left: -9px; background: var(--hl); }
+.actionlog-trace { margin: 2px 0 4px 12px; font: inherit; color: var(--muted); white-space: pre-wrap; }
+.lib-actionlog { font-size: 12px; }
 
 /* categories page */
 .cat-page { display: grid; grid-template-columns: var(--catw, clamp(200px, 24%, 380px)) 6px minmax(0, 1fr); height: 100%; }

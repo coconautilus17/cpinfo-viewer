@@ -16,3 +16,4 @@ services:
       CPV_DATA_DIR: /data
       CPV_GLOBAL_DIR: /global
       # CPV_DEFAULTS_DIR: /defaults
+      # TZ: Europe/London   # times in the action log (docker logs, actions.log) in local time; UTC when unset
