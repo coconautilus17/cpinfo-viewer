@@ -4,6 +4,29 @@
 
 // Whole tables whose word-by-word reading would be poor
 const TABLES = {
+  // Logs history (history.cpview.db, read from the log sections at index time)
+  java_heap: 'Logs: Java heap (cpm, SmartView, RFL)',
+  api_calls: 'Logs: management API calls',
+  api_calls_per_min: 'Logs: management API calls per minute',
+  events: 'Logs: events (restarts, disconnects, failed tasks, core dumps)',
+  events_per_hour: 'Logs: events per hour',
+  sar_cpu: 'OS history (sar): CPU, per core',
+  sar_proc: 'OS history (sar): processes and context switches',
+  sar_swap: 'OS history (sar): swapping',
+  sar_io: 'OS history (sar): disk I/O, total',
+  sar_mem: 'OS history (sar): memory',
+  sar_load: 'OS history (sar): run queue and load average',
+  sar_dev: 'OS history (sar): disk I/O per device',
+  sar_net: 'OS history (sar): network traffic per interface',
+  sar_neterr: 'OS history (sar): network errors and drops per interface',
+  spike_events: 'Spike detective: CPU and thread spikes',
+  policy_installs: 'Policy installs (management)',
+  pg_slow: 'Postgres: slow statements',
+  pg_checkpoint: 'Postgres: checkpoints',
+  hcp_memory_ram_usage: 'Health check: OS memory',
+  hcp_memory_hard_drive: 'Health check: disk usage',
+  hcp_memory_check_point_processes: 'Health check: memory per Check Point process',
+  hcp_cpu_usage: 'Health check: CPU usage',
   CONF_MD5: 'Configuration: file checksums',
   UM_STAT_UM_CPU: 'System: CPU',
   UM_STAT_UM_CPU_UM_CPU_CLASSIFICATION: 'System: CPU usage by type',
@@ -148,7 +171,27 @@ const COLUMNS = {
   wrqms: 'Write requests merged/s', avgrqsz: 'Average request size (sectors)', avgqusz: 'Average queue size', await: 'Wait (ms)',
   r_await: 'Read wait (ms)', w_await: 'Write wait (ms)', svctm: 'Service time (ms)', util: 'Utilization %', ac_policy_name: 'Access Control policy',
   tp_policy_name: 'Threat Prevention policy', local_as: 'Local AS', DocSec_Protected_Attachments: 'Document Security protected attachments',
+  // Logs history
+  used_pct: 'Used %', total_mb: 'Total MB', used_mb: 'Used MB', free_mb: 'Free MB', heap_mb: 'Heap MB', nonheap_mb: 'Non-heap MB',
+  duration_ms: 'Duration (ms)', max_ms: 'Slowest call (ms)', calls: 'Calls', failed: 'Failed', client_ip: 'Client IP',
+  busy_pct: 'Busy %', usr_pct: 'User %', sys_pct: 'System %', iowait_pct: 'I/O wait %', steal_pct: 'Steal %', idle_pct: 'Idle %',
+  memused_pct: 'Memory used %', commit_pct: 'Commit %', runq_sz: 'Run queue', plist_sz: 'Processes', ldavg_1: 'Load average 1 min',
+  ldavg_5: 'Load average 5 min', ldavg_15: 'Load average 15 min', rxkb_s: 'RX kB/s', txkb_s: 'TX kB/s', rxpck_s: 'RX packets/s',
+  txpck_s: 'TX packets/s', rxdrop_s: 'RX drops/s', txdrop_s: 'TX drops/s', rxerr_s: 'RX errors/s', txerr_s: 'TX errors/s',
+  duration_sec: 'Duration (s)', avg_cpu: 'Average CPU %', peak_cpu: 'Peak CPU %', core_or_thread: 'Core or thread', top_funcs: 'Top functions',
+  duration_s: 'Duration (s)', ok: 'Succeeded', failed: 'Failed', targets: 'Targets', reason: 'Reason', domain: 'Domain', admin: 'Administrator',
+  fw_loader_s: 'Loading on gateways (s)', policy_compilation_s: 'Compilation (s)', code_generation_s: 'Code generation (s)',
+  legacy_verification_s: 'Verification (s)', policy_commit_s: 'Commit (s)', policy_transfer_s: 'Transfer (s)', ms: 'Duration (ms)',
+  statement: 'Statement', total_s: 'Total (s)',
+  util_pct: 'Utilization %', pswpin_s: 'Swap in pages/s', pswpout_s: 'Swap out pages/s', proc_s: 'Processes created/s', cswch_s: 'Context switches/s',
 };
+
+/** A CPView database's name in the source picker: the Logs history file by what it is, others as they are. */
+export function sourceLabel(name) {
+  if (name === 'history.cpview.db') return 'Logs history (from the logs in this upload)';
+  const sgm = name.match(/^history_SGM_(\d+)_(\d+)\.cpview\.db$/);
+  return sgm ? `Logs history, SGM ${sgm[1]}_${sgm[2]}` : name;
+}
 
 function spell(ws, drop) {
   const out = [];

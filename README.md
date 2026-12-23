@@ -19,13 +19,22 @@ on a lab machine or your own computer, so it works the same from Windows, macOS 
 - **CPView history**: charts from the CPView database that comes with a cpinfo, with presets. One time window
   (date and time picker, quick spans, a scrollbar, wheel zoom and pan) is shared by every chart, and any chart
   opens in a large close-up. Charts with many cores load quickly: they share a point budget and load as you scroll.
+  Times are shown in the machine's time zone by default, or yours, or UTC.
+- **Logs history**: time series and events read from the logs in an entry (sar, API calls, Java heap, process
+  restarts, syslog, policy installs, failovers, postgres, CPU spikes, health check charts), charted in the same
+  CPView history page.
+- **Performance**: one page that sums up acceleration, CoreXL, connections, licenses, identity sources and (on a
+  management) cpm_doctor and health check results, each line linked to the section it came from.
+- **Support Data Collector**: `cpdata_collector` archives (from any Check Point machine) upload like a cpinfo.
 - **Objects and policy**: object tables from `objects_5_0.C` with references in both directions,
   legacy rulebases, and a duplicate IP address check.
 - **Categories you edit in the browser**: whole-word and substring pickers, exclusions and sections added by
   hand, with a live preview. Profiles keep every saved version.
 - **Seven themes and eight colour schemes**, each with day and night modes. Every theme has the same functions.
 - Large files are handled gracefully: a cpinfo is browsable within seconds, and search turns on while the
-  rest of the index is still being built.
+  rest of the index is still being built. The progress bar says what it is doing (unpacking, adding logs, reading
+  sections...). Text that every cpinfo carries (schema and default files, often the same across versions) is
+  stored once on the server, however many entries hold it.
 
 ## Run it
 
@@ -134,6 +143,12 @@ on their own.
   table. Embedded SQLite databases open read-only.
 - **Objects & policy**: object tables from `objects_5_0.C` with references both ways, legacy rulebases, and a
   duplicate IP address check.
+- **Performance**: acceleration (SecureXL paths, F2F share, templates), CoreXL (instances, dispatcher, heavy
+  connections), connections against their limit, licenses (trial, expired, expiring within 30 days), identity
+  sources, and on a management the cpm_doctor and health check tests, failures first, with SK links. Each line
+  opens the section it came from.
+- **HTML reports** (cpm_doctor, health check) open **Rendered** by default, in a sandbox that cannot reach the
+  network or the viewer; Text shows the source.
 
 - **Topology**: a map of the Check Point machines this cpinfo knows, built from its own files. Management servers
   on top (the secondary next to the primary), log servers and SmartEvent below, gateways and clusters at the bottom
@@ -204,6 +219,18 @@ Opens from the **CPView history** button in the viewer (or directly for an uploa
   interrupts and spikes, disk I/O, process leaks, VPN health and the management server. When some are
   missing, **Restore starter sections** adds them back in one click (sections you still have stay as they
   are).
+- **Time zone**: the picker on the bar shows times in the machine's zone (and where that was read: Show
+  Configuration, the clock settings...), your browser's, UTC or any other zone; the axes, the window, the From / to
+  picker and tooltips follow it. Kept per browser.
+- **Logs history**: a second source next to the CPView database, built at index time from the entry's logs: sar
+  (CPU, memory, network, disk), `api.csv` calls, Java heap from `cpm.elg` and friends, cpwd and fwd events, core
+  files, failed tasks, `/var/log/messages` (cluster state changes, cluster policy installs, link up and down, hung
+  tasks, segfaults, out of memory, file system errors, NTP, failed logins, CPU spikes), policy installs on the
+  management (duration, targets, failure reason, phase timings) and fetches on the gateway, failovers
+  (`cphaprob -h show_failover`, Maestro `sp_failover_data`), postgres (slow statements, checkpoints, restarts,
+  errors per message per hour, in postgres' own zone), Spark's `dmesg`, `fwm.elg` blocked handlers, and from a
+  Support Data Collector its spike detective CSV and health check charts. Its sections are under Predefined. A
+  log that came twice (in the cpinfo and again in added logs) is counted once.
 - **Time window**: one window for every chart. Set it with the From / to picker, a quick **Span** (15 min to
   7 days, centred on the current window), the arrows, **−** / **+**, or **Whole range**. The bar under the
   picker shows where the window sits in the whole history: drag it to move in time, click beside it to jump.
@@ -300,6 +327,7 @@ machine-readable description.
 | `CPV_RETENTION_DAYS` | `15` | Delete cpinfos this many days after they were added (`0` keeps them forever). **Keep** in the Library pins one |
 | `CPV_DEBUG` | off | `1` starts in debug mode: failures in the action log and in error answers are verbose (also switchable in the Library's Action log) |
 | `CPV_WATCHDOG_SECONDS` | `30` | Restart the server when it stops responding this long, and report it (`0` turns the watchdog off) |
+| `CPV_DEV_PAGE` | off | `1` adds a **Dev** page: space (the data folder by part, and what storing shared text once saves), the server's CPU and memory, open browsers (a count, no addresses), uploads per day (archives, single files apart), failures, speed and how often each view is used |
 
 ## Profiles
 

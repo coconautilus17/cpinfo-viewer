@@ -70,8 +70,30 @@ def _fields(kw: dict) -> str:
     return " ".join(f"{k}={v}" for k, v in kw.items() if v not in (None, ""))
 
 
+_listeners: list = []
+
+
+def listen(fn) -> None:
+    """fn(action, entry, fields, error) after every action line (error: None, or the text the user saw)."""
+    _listeners.append(fn)
+
+
+def unlisten(fn) -> None:
+    if fn in _listeners:
+        _listeners.remove(fn)
+
+
+def _tell(action: str, entry: str, kw: dict, error: str | None) -> None:
+    for fn in list(_listeners):
+        try:
+            fn(action, entry, kw, error)
+        except Exception:  # noqa: BLE001 - a listener must never break the action it hears about
+            log.exception("action listener failed")
+
+
 def ok(action: str, entry: str = "-", **kw) -> None:
     log.info("%-9s %s %s", action, entry or "-", _fields(kw))
+    _tell(action, entry, kw, None)
 
 
 def ext(filename: str) -> str:
@@ -103,6 +125,7 @@ def failed(action: str, entry: str, ex: BaseException, **kw) -> None:
     text = str(ex).strip("'\"") or type(ex).__name__
     tb = trace(ex)
     log.warning("%-9s %s FAILED %s: %s%s", action, entry or "-", _fields(kw), text, "\n" + tb if tb else "")
+    _tell(action, entry, kw, text)
 
 
 def trace(ex: BaseException) -> str | None:

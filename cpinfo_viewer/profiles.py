@@ -28,6 +28,7 @@ from .config import Settings
 from .rules import xmlio
 from dataclasses import fields, replace
 
+from . import history
 from .rules.model import Category, CpvCategory, Ruleset, from_dict, to_dict, validate
 
 class Conflict(Exception):
@@ -110,6 +111,8 @@ class ProfileStore:
                 rs.facts = xmlio.merge(Ruleset(facts=starter.facts), Ruleset(facts=rs.facts)).facts
             else:
                 rs = starter
+            have = {c.name for c in rs.cpview}
+            rs.cpview = rs.cpview + [c for c in history.presets() if c.name not in have]   # Logs history charts
             self._builtin = rs
         return self._builtin
 

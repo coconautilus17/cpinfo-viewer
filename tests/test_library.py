@@ -227,8 +227,9 @@ def _age(lib, entry_id, days):
     """Pretend an entry was added `days` ago."""
     from datetime import datetime, timedelta, timezone
     when = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat(timespec="microseconds")
-    lib._con.execute("update entries set uploaded_at=? where id=?", (when, entry_id))
-    lib._con.commit()
+    with lib._lock:      # the search jobs of the same entries write through this connection too
+        lib._con.execute("update entries set uploaded_at=? where id=?", (when, entry_id))
+        lib._con.commit()
 
 
 def test_retention_default_is_15_days():
@@ -271,8 +272,9 @@ def test_retention_never_deletes_while_indexing(tmp_path, modern_info):
     try:
         e = lib.wait(_upload(lib, modern_info).id, 30)
         _age(lib, e.id, 5)
-        lib._con.execute("update entries set status='indexing' where id=?", (e.id,))
-        lib._con.commit()
+        with lib._lock:
+            lib._con.execute("update entries set status='indexing' where id=?", (e.id,))
+            lib._con.commit()
         assert lib.purge_expired() == []
     finally:
         lib.close()
@@ -413,3 +415,33 @@ def test_case_bundling_prefers_the_entry_of_the_same_host(lib, tmp_path):
     lib.update(mg.id, case_number="6-0004")                   # two entries in the case now
     j = _up(lib, A.api_data(dirs[2], host="mgmt-x"), case="6-0004")
     assert j.id == mg.id
+
+
+def test_index_reports_named_stages_in_order(lib, modern_gz, monkeypatch):
+    # the bar says what it is doing: stages in order, overall progress never goes back, ready at 100%
+    seen = []
+    real = lib._set_progress
+
+    def spy(entry_id, p, stage=None):
+        seen.append((stage, p))
+        real(entry_id, p, stage)
+
+    monkeypatch.setattr(lib, "_set_progress", spy)
+    e = lib.wait(_upload(lib, modern_gz).id, 30)
+    stages = [s for s, _ in seen if s]
+    order = ["Unpacking", "Adding logs", "Reading sections", "Reading facts", "Reading history"]   # "Adding logs" only when there are any
+    assert stages[0] == "Unpacking" and {"Reading sections", "Reading facts", "Reading history"} <= set(stages)
+    assert stages == sorted(stages, key=order.index)
+    ps = [p for _, p in seen]
+    assert ps == sorted(ps) and ps[-1] <= 1.0
+    assert e.status == "ready" and e.stage == ""
+
+
+def test_unpacking_reports_progress_by_bytes(tmp_path, modern_gz):
+    from cpinfo_viewer.formats import materialize
+    big = tmp_path / "big.info.gz"
+    import gzip
+    big.write_bytes(gzip.compress(gzip.decompress(modern_gz.read_bytes()) * 40, 1))
+    seen = []
+    materialize(big, tmp_path / "e", Settings(data_dir=tmp_path), progress=seen.append)
+    assert len(seen) >= 2 and seen == sorted(seen) and 0 < seen[0] < 1 and seen[-1] == 1.0

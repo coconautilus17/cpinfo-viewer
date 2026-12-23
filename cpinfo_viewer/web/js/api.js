@@ -80,6 +80,8 @@ export const api = {
   restoreCpviewStarter: (name) => req('POST', `/api/profiles/${encodeURIComponent(name)}/cpview-starter`),
   policy: (id) => req('GET', `${E(id)}/policy`),
   topology: (id, domain) => req('GET', `${E(id)}/topology?` + q({ domain })),
+  perfSummary: (id) => req('GET', `${E(id)}/perf-summary`),
+  renderUrl: (id, sid) => `${E(id)}/sections/${sid}/render`,
   attach: (id, file) => req('POST', `${E(id)}/attachments?` + q({ filename: file.name }), file),
   // Several log files at once: all but the last are only stored, the last re-indexes the entry once with all of them.
   // Returns the names that were refused, with why; when the last one is refused, the entry is re-indexed anyway.

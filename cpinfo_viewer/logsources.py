@@ -53,6 +53,12 @@ class Kind:
 
 
 KINDS = [
+    # Support Data Collector (cpdata_collector -r): any machine type. Trial CKs put colons in the name, which a browser
+    # may rename, so the metadata member decides; first, as its opt/CPrt-R*/ logs would look like SmartEvent's
+    Kind("cpsdc", "Support Data Collector (cpdata_collector)", name=r"^CK_.+_[A-Z][a-z]{2}_\d\d_\d{4}_\d\d_\d\d_\d\d_[0-9a-f]+\.tgz$",
+         member=r"^cpsdc_metadata\.json$"),
+    Kind("cpsdc_sp", "Support Data Collector, Maestro (cpdata_collector)", name=r"^cpdata_collector_sp_[\d_]+\.tar\.gz$",
+         member=r"^cpdata_collector_sp/SGM_\d+_\d+/cpsdc_metadata\.json$"),
     Kind("api_data", "Management API data", name=r"^\d{4}\.\d\d\.\d\d_\d\d-\d\d-\d\d_api_data(_[^/]*)?\.tgz$",
          member=r"^tmp/api_status\.elg$"),
     Kind("da_logs", "CPUSE Deployment Agent logs", name=r"(^|_)DA_logs_collection_[^/]*\.tgz$",
@@ -389,6 +395,62 @@ def host_of(files: list[tuple[str, Path]]) -> str:
     return votes.most_common(1)[0][0] if votes else ""
 
 
+COLLECTOR_SKIP = re.compile(r"^\s+- /")
+COLLECTOR_SGM = re.compile(r"^cpdata_collector_sp/(SGM_\d+_\d+)/")
+
+
+def collector_facts(files: list[tuple[str, Path]], kind_id: str) -> dict:
+    """A cpdata_collector archive's facts. Its metadata `type` says SGW on every machine, so the type comes from the
+    machine's own files through the cpinfo classify rules (registry, cphaprob_stat, file names); unknown stays
+    unknown. Maestro (_sp): one folder per SGM; the first SGM's metadata, and the SGM count."""
+    from . import machine
+    by = {r: p for r, p in files}
+    if kind_id == "cpsdc_sp":
+        sgms = sorted({m.group(1) for r in by if (m := COLLECTOR_SGM.match(r))})
+        pre = f"cpdata_collector_sp/{sgms[0]}/" if sgms else ""
+    else:
+        sgms, pre = [], ""
+    mine = [(r[len(pre):], p) for r, p in files if r.startswith(pre)]
+
+    def read(rx: str) -> str:
+        p = next((p for r, p in mine if re.search(rx, "/" + r)), None)
+        return p.read_text(encoding="utf-8", errors="replace") if p else ""
+    try:
+        md = json.loads(read(r"^/cpsdc_metadata\.json$") or "{}")
+    except ValueError:
+        md = {}
+    out: dict[str, str] = {}
+    if md.get("host_name"):
+        out["Hostname"] = md["host_name"]
+    try:
+        out["Date"] = datetime.strptime(md.get("date", ""), "%b %d %Y %H:%M:%S").strftime("%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        pass
+    cks = [v for k, v in sorted(md.items(), key=lambda kv: (len(kv[0]), kv[0])) if k.startswith("ck_number") and v]
+    if cks:
+        out["CK"] = ", ".join(cks)
+    got = machine.classify(registry=read(r"/HKLM_registry\.data$"), cphaprob=read(r"^/commands/cphaprob_stat$"),
+                           assets=f"Platform: {md.get('product_name', '')}\nModel: {md.get('manufacturer', '')}",
+                           names=["/" + r for r, _ in mine], read=read, hostname=md.get("host_name", ""))
+    title = BY_ID[kind_id].title
+    if kind_id == "cpsdc_sp":
+        out["Type"] = "Maestro (cpdata_collector)"
+        out["SGMs"] = str(len(sgms))
+    else:
+        out["Type"] = f"{got['Type']} (cpdata_collector)" if got.get("Type") else title
+    if got.get("Platform"):
+        out["Platform"] = got["Platform"]
+    skipped = read(r"^/cpsdc_skipped_items\.txt$")
+    if skipped:
+        n = sum(1 for ln in skipped.splitlines() if COLLECTOR_SKIP.match(ln))
+        days = re.search(r"Last Modification Day Option = (\d+)", skipped)
+        size = re.search(r"Max File Size Option = (\S+)", skipped)
+        limits = ", ".join(x for x in ((f"last {days.group(1)} days" if days else ""),
+                                       (f"files under {size.group(1)}" if size else "")) if x)
+        out["Not collected"] = f"{n} files" + (f" (limits: {limits})" if limits else "")
+    return out
+
+
 def facts_of(kind: Kind, filename: str, files: list[tuple[str, Path]], host: str, newest: float) -> dict:
     out: dict[str, str] = {}
     rels = [r for r, _ in files]
@@ -422,6 +484,8 @@ def facts_of(kind: Kind, filename: str, files: list[tuple[str, Path]], host: str
         out["Date"] = when.strftime("%Y-%m-%d %H:%M:%S")
     if role:
         out["Role"] = role
+    if kind.id in ("cpsdc", "cpsdc_sp"):
+        out.update(collector_facts(files, kind.id))
     return out
 
 
@@ -546,25 +610,28 @@ class _Cand:
 def _cpinfo_files(info: Path) -> list[tuple[str, int, int]]:
     """(name, content start, end) of the cpinfo's own embedded files."""
     from .parser import parse
+    return own_files(parse(info).sections, lambda a, z: _read(info, a, z))
+
+
+def own_files(sections, read) -> list[tuple[str, int, int]]:
+    """(name, content start, end) of the file sections among `sections`; read(start, end) gives their bytes."""
     out = []
-    with open(info, "rb") as f:
-        for s in parse(info).sections:
-            if s.kind != "file":
-                continue
-            f.seek(s.start)
-            head = f.read(min(s.end - s.start, 4096))
-            cut = 0
-            for _ in range(3):
-                cut = head.find(b"\n", cut) + 1
-            out.append((s.name, s.start + cut, s.end))
+    for s in sections:
+        if s.kind != "file":
+            continue
+        head = read(s.start, min(s.end, s.start + 4096))
+        cut = 0
+        for _ in range(3):
+            cut = head.find(b"\n", cut) + 1
+        out.append((s.name, s.start + cut, s.end))
     return out
 
 
-def _own_host(info: Path, own: list[tuple[str, int, int]]) -> str:
-    """The cpinfo's machine, from the host in its own .elg lines."""
+def _own_host(read, own: list[tuple[str, int, int]]) -> str:
+    """The cpinfo's machine, from the host in its own .elg lines (read(start, end): the cpinfo's bytes)."""
     votes: Counter = Counter()
     for name, start, end in [o for o in own if ".elg" in o[0].rsplit("/", 1)[-1]][:40]:
-        votes.update(h.decode() for h in ELG_HOST.findall(_read(info, start, min(end, start + 16 * 1024))))
+        votes.update(h.decode() for h in ELG_HOST.findall(read(start, min(end, start + 16 * 1024))))
     return votes.most_common(1)[0][0] if votes else ""
 
 
@@ -624,16 +691,24 @@ def _infer_hosts(stored, cands: list[_Cand], own_sha: dict[str, str], main_host:
                     c.path = section_path(kind, c.rel, n, host, main_host)
 
 
-def apply(entry_dir: Path, info: Path, main_host: str = "") -> list[dict]:
+def apply(entry_dir: Path, info: Path, main_host: str = "", out: Path | None = None, own=None, read=None,
+          settings=None) -> list[dict]:
     """Append every stored source to info: a level-1 manifest section per source, then its kept text files. Returns
     the attachments' records. main_host: the entry's host (files of that host keep their real paths); without
-    one, the host in the cpinfo's own .elg lines, else source 0's (a collection entry's own upload)."""
+    one, the host in the cpinfo's own .elg lines, else source 0's (a collection entry's own upload).
+    For the logs part alone: out is the file written instead of info, own the cpinfo's file sections (own_files)
+    and read(start, end) its bytes. settings: to unpack a source again whose files were dropped (ensure_files)."""
     stored = sources(entry_dir)
     if not stored:
         return []
-    own = _cpinfo_files(info) if info.exists() else []
+    if settings is not None:
+        ensure_files(entry_dir, settings)
+    if read is None:
+        read = lambda a, z: _read(info, a, z)                     # noqa: E731
+    if own is None:
+        own = _cpinfo_files(info) if info.exists() else []
     if not main_host:
-        main_host = _own_host(info, own) or next((m.get("host", "") for n, _, m in stored if n == 0), "")
+        main_host = _own_host(read, own) or next((m.get("host", "") for n, _, m in stored if n == 0), "")
     taken = {name for name, _, _ in own}
     seen: dict[tuple[str, str], str] = {}
     own_logical: dict[tuple[str, str], list[tuple[str, int, int]]] = {}
@@ -664,7 +739,7 @@ def apply(entry_dir: Path, info: Path, main_host: str = "") -> list[dict]:
             own_logical.setdefault((main_host, _logical(name)), []).append((name, start, end))
             if end - start not in sizes:
                 continue              # no source file of that size: it cannot be identical
-            h = hashlib.sha256(_read(info, start, end)).hexdigest()
+            h = hashlib.sha256(read(start, end)).hexdigest()
             seen.setdefault((main_host, h), name)
             own_sha.setdefault(h, name)
     _infer_hosts(stored, cands, own_sha, main_host)
@@ -684,7 +759,7 @@ def apply(entry_dir: Path, info: Path, main_host: str = "") -> list[dict]:
         if len(group) + len(others) < 2:
             continue
         hashes = {id(c): _line_hashes(c.file.read_bytes()) for c in group}
-        own_hashes = [(name, _line_hashes(_read(info, s, e))) for name, s, e in others]
+        own_hashes = [(name, _line_hashes(read(s, e))) for name, s, e in others]
         for c in sorted(group, key=lambda c: (c.size, c.n, c.path)):
             mine = hashes[id(c)]
             targets = [(name, h) for name, h in own_hashes] + \
@@ -704,8 +779,9 @@ def apply(entry_dir: Path, info: Path, main_host: str = "") -> list[dict]:
             c.path = f"{c.path}@src{c.n}"
         taken.add(c.path)
     records = []
-    with open(info, "ab") as out:
-        if info.stat().st_size and not _ends_nl(info):
+    target = out or info
+    with open(target, "ab") as out:
+        if target.stat().st_size and not _ends_nl(target):
             out.write(b"\n")
         for n, d, meta in stored:
             kind = BY_ID.get(meta.get("kind", "generic"), BY_ID["generic"])
@@ -747,6 +823,31 @@ def apply(entry_dir: Path, info: Path, main_host: str = "") -> list[dict]:
                             "dupes": len(dropped), "dupe_bytes": sum(c.size for c in dropped),
                             "nested_kept": nested, "facts": meta.get("facts", {})})
     return records
+
+
+def ensure_files(entry_dir: Path, settings, entry_original: Path | None = None) -> None:
+    """Unpack again every source whose files/ were dropped (they are, once its sections are in the store), from
+    its kept original; source 0 of a collection entry unpacks the entry's own upload."""
+    for n, d, meta in sources(entry_dir):
+        if (d / "files").is_dir() or d.name.startswith("smecollect-"):
+            continue
+        orig = next(iter(sorted(d.glob("original*"))), None)
+        if orig is None and n == 0:
+            orig = entry_original or next(iter(sorted(entry_dir.glob("original*"))), None)
+        if orig is None:
+            continue
+        tmp = d / ".files.partial"
+        shutil.rmtree(tmp, ignore_errors=True)
+        unpack_source(orig, tmp, meta.get("filename", orig.name), settings.max_ratio,
+                      getattr(settings, "nested_max_bytes", NESTED_MAX))
+        tmp.rename(d / "files")
+
+
+def drop_files(entry_dir: Path) -> None:
+    """Remove the sources' unpacked files (their text is in the store; ensure_files brings them back)."""
+    for n, d, meta in sources(entry_dir):
+        if not d.name.startswith("smecollect-") and (any(d.glob("original*")) or n == 0):
+            shutil.rmtree(d / "files", ignore_errors=True)
 
 
 def _ends_nl(p: Path) -> bool:

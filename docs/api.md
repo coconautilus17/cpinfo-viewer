@@ -289,6 +289,18 @@ curl -s -X POST 'http://<server>:4434/api/profiles/global/cpview-starter'
 The order of user-defined sections on the page is kept by each browser, not in the profile, so the API has no
 order to set.
 
+## Workflow: performance
+
+`GET /api/entries/{eid}/perf-summary` reads acceleration, CoreXL, firewall memory, connections, licenses and
+Identity Awareness from the upload's command output (cpinfo or cpdata_collector names), and on a management server
+the cpm_doctor JSON report. `checks` lists the health check and cpm_doctor results, errors and warnings first. Every
+row and check carries `source`, the section to read with `/sections/{sid}/lines`. Rows whose command is not in the
+upload are left out.
+
+```bash
+curl -s 'http://<server>:4434/api/entries/<eid>/perf-summary' | jq '.rows[] | select(.status != "ok")'
+```
+
 ## Workflow: topology
 
 `GET /api/entries/{eid}/topology` describes the Check Point machines the cpinfo knows and how they connect. It is
@@ -579,6 +591,8 @@ The API tab and `/api/docs` describe each parameter and body; this list is the m
 | `GET /api/entries/{eid}/policy/duplicates` | Objects sharing an IP address |
 | `GET /api/entries/{eid}/policy/rulebase` | Rules of a legacy rulebase |
 | `GET /api/entries/{eid}/topology` | Topology map: machines, links and SIC findings (`available: false` when none); `?domain=<server>` for one domain of an MDS collection |
+| `GET /api/entries/{eid}/sections/{sid}/render` | An `.html` section as a page for a sandboxed frame (its inline script and styles only, no same-origin, links open in a new tab); 404 for other sections |
+| `GET /api/entries/{eid}/perf-summary` | Performance tab: `rows` (`group`, `label`, `value`, `status` ok, info, warn or bad, `source` section id) read from the command output, and `checks` (health check and cpm_doctor results, errors first) |
 
 ### Profiles
 

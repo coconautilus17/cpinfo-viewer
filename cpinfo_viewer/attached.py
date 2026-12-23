@@ -256,13 +256,19 @@ def apply(entry_dir: Path, info: Path, settings=None, main_host: str = "") -> li
     for the upload limits), then domain files, then the log sources (logsources.apply: SmartEventCollectLogs under
     /SmartEventCollectLogs[/<n>]/, other collections by host, deduplicated). Returns the attachments' records
     (kind, n, name, added_at, files, bytes, ...)."""
+    return apply_main(entry_dir, info, settings) + logsources.apply(entry_dir, info, main_host)
+
+
+def apply_main(entry_dir: Path, info: Path, settings=None) -> list[dict]:
+    """The parts that belong to the main text (VSX parts, domain files); the log sources come after them, so the
+    logs part starts where this leaves off."""
     root = entry_dir / "attached"
     parts = append_vs_lean(entry_dir, info)
     parts += append_vs_parts(entry_dir, info, settings) if settings is not None else []
     doms = root / DOMAINS
     if doms.is_dir():
         append_sections(info, DOMAINS_TITLE, [("/" + p.relative_to(doms).as_posix(), p) for p in _files(doms)])
-    return parts + logsources.apply(entry_dir, info, main_host)
+    return parts
 
 
 def store_domains(archives: list[Path], entry_dir: Path, max_ratio: int, folder: str = DOMAINS) -> None:

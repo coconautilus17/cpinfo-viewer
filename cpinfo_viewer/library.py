@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 import uuid
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
@@ -21,11 +21,12 @@ import logging
 from pathlib import Path
 from typing import BinaryIO, Callable, Literal
 
-from . import actions, attached, logsources, machine
+from . import actions, attached, devstats, history, logsources, machine, sectionstore
 from .config import Settings
 from .cpview import is_cpview_name
 from .formats import FormatError, Materialized, materialize
-from .index import IndexDB, build_full, build_search, build_structure, full_index_bytes, remove_full
+from .index import (IndexDB, build_full, build_search, build_structure, full_index_bytes, read_meta, remove_full,
+                    replace_logs, search_db_path)
 from . import vsx
 from .rules import facts as facts_mod
 from .rules.model import Ruleset
@@ -46,6 +47,7 @@ class Entry:
     status: Literal["indexing", "ready", "failed"] = "indexing"
     error: str | None = None
     progress: float = 0.0
+    stage: str = ""                  # while indexing: what it is doing (Unpacking, Adding logs, Reading sections, ...)
     uploaded_at: str = ""
     size_bytes: int = 0
     disk_bytes: int = 0
@@ -66,7 +68,7 @@ class Entry:
 MAX_OPEN_INDEXES = 8   # cpinfos kept open at once (reopening one costs a few milliseconds)
 COLUMNS = ["id", "filename", "nickname", "case_number", "note", "status", "error", "progress", "uploaded_at",
            "size_bytes", "disk_bytes", "facts", "extras", "search_status", "search_progress", "kind", "cpview", "keep",
-           "full_status", "full_progress", "full_bytes", "attachments"]
+           "full_status", "full_progress", "full_bytes", "attachments", "stage"]
 log = logging.getLogger("cpinfo_viewer.library")
 
 
@@ -88,6 +90,14 @@ def _ext(filename: str) -> str:
 
 def _dir_size(d: Path) -> int:
     return sum(p.stat().st_size for p in d.rglob("*") if p.is_file())
+
+
+def _sections_bounds(db_path: Path) -> list[int]:
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        return [x for r in con.execute("select start, end from sections") for x in r]
+    finally:
+        con.close()
 
 
 class Library:
@@ -112,18 +122,33 @@ class Library:
         for col, decl in (("search_status", "text default ''"), ("search_progress", "real default 0"),
                           ("kind", "text default 'cpinfo'"), ("cpview", "text default '[]'"), ("keep", "integer default 0"),
                           ("full_status", "text default ''"), ("full_progress", "real default 0"),
-                          ("full_bytes", "integer default 0"), ("attachments", "text default '[]'")):
+                          ("full_bytes", "integer default 0"), ("attachments", "text default '[]'"),
+                          ("stage", "text default ''")):
             if col not in have:
                 self._con.execute(f"alter table entries add column {col} {decl}")
         self._con.commit()
         # Open cpinfos, most recently used last. Each holds connections (file handles); a container often
         # allows only 1024 open files, so only the most recent MAX_OPEN_INDEXES stay open.
         self._indexes: OrderedDict[str, IndexDB] = OrderedDict()
+        # Entry texts, kept once on the server (sectionstore). The counts are rebuilt from every entry's text map
+        # before any job runs; an entry whose pieces went missing is indexed again from its upload.
+        self.store = sectionstore.Store(settings.data_dir / "store", sectionstore.BlockCache(settings.cache_mb << 20))
+        missing = self.store.reconcile(Counter(h for e in self.list() for h in sectionstore.map_hashes(self.entry_dir(e.id))))
+        for e in self.list():
+            if e.status == "ready" and missing.intersection(sectionstore.map_hashes(self.entry_dir(e.id))):
+                (self.entry_dir(e.id) / sectionstore.TEXT_MAP).unlink(missing_ok=True)
+                e.status, e.stage, e.progress = "indexing", "Waiting", 0.0
+                self._save(e)
+        for e in self.list():          # unpacked log copies of entries stored before they were dropped
+            if e.status == "ready" and (self.entry_dir(e.id) / sectionstore.TEXT_MAP).exists():
+                logsources.drop_files(self.entry_dir(e.id))
         self._pool = ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="cpv-index") if start_jobs else None
         if self._pool:
             for e in self.list():
                 if e.status == "indexing":
                     self._pool.submit(self._index_job, e.id)
+                elif e.status == "ready" and e.kind != "cpview" and self._is_legacy(e.id):
+                    self._pool.submit(self._move_job, e.id)       # a 0.4.7 entry: its text into the store
                 elif e.status == "ready" and e.kind != "cpview" and e.search_status in ("building", ""):
                     self._pool.submit(self._search_job, e.id)   # builds the full index after, if asked
                 elif e.full_status == "building" and e.search_status == "ready":
@@ -138,6 +163,7 @@ class Library:
                 idx.close()
             self._indexes.clear()
             self._con.close()
+        self.store.close()
 
     def _row_to_entry(self, row) -> Entry:
         d = dict(zip(COLUMNS, row))
@@ -202,6 +228,7 @@ class Library:
         e = Entry(id=uuid.uuid4().hex, filename=Path(filename or "upload").name, nickname=nickname.strip(),
                   case_number=case_number.strip(), note=note.strip(),
                   uploaded_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"))
+        e.stage = "Waiting"
         d = self.entry_dir(e.id)
         d.mkdir(parents=True)
         dst = d / f"original{_ext(e.filename)}"
@@ -294,7 +321,10 @@ class Library:
                 idx.close()
             self._con.execute("delete from entries where id=?", (entry_id,))
             self._con.commit()
-        shutil.rmtree(self.entry_dir(entry_id), ignore_errors=True)
+        d = self.entry_dir(entry_id)
+        hashes = sectionstore.map_hashes(d)
+        shutil.rmtree(d, ignore_errors=True)
+        self.store.release(hashes)   # an index job still running for it releases what it stored itself
 
     def attach(self, entry_id: str, filename: str, src: Path, kind: str | None = None, host: str = "",
                reindex: bool = True, queue: bool = False) -> Entry:
@@ -322,7 +352,7 @@ class Library:
                 if busy:
                     self._again.add(entry_id)     # the running index job re-indexes when it ends
             if not busy:
-                self.reindex(entry_id)
+                self.reindex_logs(entry_id)
         return self.get(entry_id)
 
     @staticmethod
@@ -360,7 +390,7 @@ class Library:
         if d is None:
             raise KeyError(f"No attachment {n}")
         shutil.rmtree(d)
-        self.reindex(entry_id)
+        self.reindex_logs(entry_id)
         return self.get(entry_id)
 
     def original_path(self, entry_id: str) -> Path:
@@ -385,7 +415,7 @@ class Library:
                 if e.kind == "cpview":
                     raise NotReady("This entry is a CPView history database only; open its charts instead.")
                 d = self.entry_dir(entry_id)
-                idx = IndexDB(d / "index.db", d / "cpinfo.info")
+                idx = IndexDB(d / "index.db", sectionstore.open_text(d, self.store))
                 self._indexes[entry_id] = idx
                 while len(self._indexes) > MAX_OPEN_INDEXES:
                     _old, gone = self._indexes.popitem(last=False)
@@ -393,7 +423,33 @@ class Library:
             return idx
 
     def total_disk_bytes(self) -> int:
-        return sum(e.disk_bytes or e.size_bytes for e in self.list())
+        """Disk the library takes: each entry counts its stored text whole (disk_bytes), so the sharing is taken
+        off once here."""
+        t = self.store.totals()
+        return sum(e.disk_bytes or e.size_bytes for e in self.list()) - t["stored_bytes_unshared"] + t["stored_bytes"]
+
+    def _disk(self, d: Path) -> int:
+        """An entry's disk use: its folder plus its text's pieces as stored, counted as if it held them alone."""
+        return _dir_size(d) + sum(self.store.stored_size(h) for h in sectionstore.map_hashes(d))
+
+    def _is_legacy(self, entry_id: str) -> bool:
+        d = self.entry_dir(entry_id)
+        return not (d / sectionstore.TEXT_MAP).exists() and (d / "cpinfo.info").exists()
+
+    def _store_text(self, d: Path, info: Path) -> None:
+        """Move the entry's text file into the store: pieces cut at its sections, the map written, the file deleted.
+        The pieces of an earlier map are released after the new map is in place (shared ones never drop to 0)."""
+        old = sectionstore.map_hashes(d)
+        pieces = sectionstore.store_file(self.store, info, _sections_bounds(d / "index.db"))
+        try:
+            sectionstore.write_map(d, info.stat().st_size, pieces)
+        except BaseException:
+            self.store.release([h for _, _, h in pieces])
+            raise
+        if not d.exists():                  # deleted meanwhile: nothing will release them later
+            self.store.release([h for _, _, h in pieces])
+        info.unlink(missing_ok=True)
+        self.store.release(old)
 
     def reindex(self, entry_id: str) -> None:
         e = self.get(entry_id)
@@ -401,7 +457,7 @@ class Library:
             idx = self._indexes.pop(entry_id, None)
             if idx:
                 idx.close()
-        e.status, e.error, e.progress = "indexing", None, 0.0
+        e.status, e.error, e.progress, e.stage = "indexing", None, 0.0, "Waiting"
         self._save(e)
         if self._pool:
             self._pool.submit(self._index_job, entry_id)
@@ -437,7 +493,7 @@ class Library:
             d = self.entry_dir(entry_id)
             remove_full(d / "index.db")
             e.full_status, e.full_progress, e.full_bytes = "", 0.0, 0
-            e.disk_bytes = _dir_size(d)
+            e.disk_bytes = self._disk(d)
             self._save(e)
             return e
 
@@ -459,7 +515,7 @@ class Library:
                 self._set_full_progress(entry_id, min(p, 0.99))
 
         try:
-            build_full(d / "index.db", progress)
+            build_full(d / "index.db", progress, sectionstore.open_text(d, self.store))
             status = "ready"
         except Exception:  # noqa: BLE001 - shown as failed on the entry; the normal index still works
             actions.failed("full-index", entry_id, sys.exc_info()[1])
@@ -474,7 +530,7 @@ class Library:
                 return
             cur.full_status, cur.full_progress = status, 1.0 if status == "ready" else last[0]
             cur.full_bytes = full_index_bytes(d / "index.db")
-            cur.disk_bytes = _dir_size(d)
+            cur.disk_bytes = self._disk(d)
             self._save(cur)
 
     def wait_full(self, entry_id: str, timeout: float = 120) -> Entry:
@@ -508,10 +564,43 @@ class Library:
             time.sleep(0.05)
 
     # ---------- indexing ----------
-    def _set_progress(self, entry_id: str, p: float) -> None:
+    def _set_progress(self, entry_id: str, p: float, stage: str | None = None) -> None:
         with self._lock:
-            self._con.execute("update entries set progress=? where id=?", (round(p, 3), entry_id))
+            if stage is None:
+                self._con.execute("update entries set progress=? where id=?", (round(p, 3), entry_id))
+            else:
+                self._con.execute("update entries set progress=?, stage=? where id=?", (round(p, 3), stage, entry_id))
             self._con.commit()
+
+    def _stager(self, entry_id: str):
+        """Progress reports for one index run: stage(name, at) starts a stage at overall progress at; within(lo, hi)
+        returns a callback mapping a stage's own 0..1 onto lo..hi. Overall progress never goes back, and the
+        database is written at most every 2%."""
+        last = [0.0]
+        marks: list[tuple[str, float]] = []      # (stage, when it started), for the dev page's timings
+
+        def stage(name: str | None, at: float) -> None:
+            last[0] = max(last[0], at)
+            if name:
+                marks.append((name, time.monotonic()))
+            self._set_progress(entry_id, last[0], name)
+
+        def times() -> dict[str, float]:
+            ends = [m[1] for m in marks[1:]] + [time.monotonic()]
+            out: dict[str, float] = {}
+            for (name, at), end in zip(marks, ends):
+                out[name] = out.get(name, 0.0) + end - at
+            return out
+        stage.times = times  # type: ignore[attr-defined]
+
+        def within(lo: float, hi: float):
+            def cb(p: float) -> None:
+                v = lo + (hi - lo) * max(0.0, min(p, 1.0))
+                if v - last[0] >= 0.02:
+                    last[0] = v
+                    self._set_progress(entry_id, v)
+            return cb
+        return stage, within
 
     def _as_collection(self, entry_id: str, d: Path) -> Materialized:
         """An upload with no cpinfo in it: a log collection. The upload is source 0 (unpacked once, the entry's own
@@ -532,6 +621,7 @@ class Library:
         d = self.entry_dir(entry_id)
         result: dict = {}
         t0 = time.monotonic()
+        stage, within = self._stager(entry_id)
         try:
             for p in d.glob("index*"):
                 p.unlink()
@@ -539,8 +629,9 @@ class Library:
                 p.unlink(missing_ok=True)
             shutil.rmtree(d / "extras", ignore_errors=True)
             shutil.rmtree(d / "embedded", ignore_errors=True)
+            stage("Unpacking", 0.0)
             try:
-                m = materialize(self.original_path(entry_id), d, self.settings)
+                m = materialize(self.original_path(entry_id), d, self.settings, within(0.0, 0.5))
             except FormatError as ex:
                 if not any(s in str(ex) for s in COLLECTION_FALLBACK):
                     raise
@@ -549,10 +640,12 @@ class Library:
                 name = self.get(entry_id).filename
                 (d / "extras").mkdir(exist_ok=True)
                 shutil.copyfile(self.original_path(entry_id), d / "extras" / name)
-                result.update(status="ready", error=None, progress=1.0, kind="cpview", extras=[name], cpview=[name],
+                result.update(status="ready", error=None, progress=1.0, stage="", kind="cpview", extras=[name], cpview=[name],
                               facts={"Type": "CPView history"}, search_status="n/a")
                 raise _Done()
             collection = m.kind == "collection"
+            if collection or m.domain_archives or m.vs_archives or (d / "attached").is_dir() or len(m.extras) > 1:
+                stage("Adding logs", 0.5)
             if not collection:
                 m = attached.collect_vs_parts(m, d, self.settings)
                 attached.store_domains(m.domain_archives, d, self.settings.max_ratio)
@@ -565,12 +658,19 @@ class Library:
                     m = attached.collect_vs_parts(materialize(self.original_path(entry_id), d, self.settings), d,
                                                   self.settings)
                 host = "" if collection else self.get(entry_id).facts.get("Hostname", "")   # from the last index
-                result["attachments"] = attached.apply(d, m.info_path, self.settings, host)
-                self._set_progress(entry_id, 0.6)
+                parts = attached.apply_main(d, m.info_path, self.settings)
+                if logsources.sources(d) and m.info_path.stat().st_size and not logsources._ends_nl(m.info_path):
+                    with open(m.info_path, "ab") as f:      # what the logs would add first: the main part's end
+                        f.write(b"\n")
+                # the logs part starts here (see _logs_job); a collection's whole text is its logs: its Sources
+                # header lists every source, so it changes with them
+                main_size = 0 if collection else m.info_path.stat().st_size
+                result["attachments"] = parts + logsources.apply(d, m.info_path, host, settings=self.settings)
+                stage(None if again else "Reading sections", 0.7)
                 for p in d.glob("index*"):
                     p.unlink()
-                build_structure(m.info_path, d / "index.db")
-                self._set_progress(entry_id, 0.9)
+                build_structure(m.info_path, d / "index.db", main_size)
+                stage(None if again else "Reading facts", 0.9)
                 idx = IndexDB(d / "index.db", m.info_path)
                 try:
                     result["facts"] = logsources.merge_facts(logsources.sources(d),
@@ -579,18 +679,31 @@ class Library:
                     idx.close()
                 if again or collection or not self._vsx_join(entry_id, result["facts"]):
                     break
+            stage("Reading history", 0.93)
             result["extras"] = [str(p.relative_to(d / "extras")) for p in m.extras]
+            idx = IndexDB(d / "index.db", m.info_path)
+            try:
+                result["extras"] = self._history(d, idx, result["facts"], result["extras"], within(0.93, 0.99))
+            finally:
+                idx.close()
             result["cpview"] = [x for x in result["extras"] if is_cpview_name(x)]
-            result.update(status="ready", error=None, progress=1.0, search_status="building", search_progress=0.0,
+            self._store_text(d, m.info_path)
+            logsources.drop_files(d)       # their text is in the store now; unpacked again when the logs change
+            result.update(status="ready", error=None, progress=1.0, stage="", search_status="building", search_progress=0.0,
                           kind="collection" if collection else "cpinfo")
         except _Done:
             pass
         except Exception as ex:  # noqa: BLE001 - any failure is shown to the user on the entry
-            result.update(status="failed", error=actions.message(ex), search_status="")
+            result.update(status="failed", error=actions.message(ex), search_status="", stage="")
             actions.failed("index", entry_id, ex, secs=f"{time.monotonic() - t0:.1f}")
         else:
+            src = next((a for a in result.get("attachments") or [] if a.get("n") == 0), None) \
+                if result.get("kind") == "collection" else None
             actions.ok("index", entry_id, kind=result.get("kind"), status=result.get("status"),
-                       secs=f"{time.monotonic() - t0:.1f}", sources=len(result.get("attachments") or []) or None)
+                       secs=f"{time.monotonic() - t0:.1f}", sources=len(result.get("attachments") or []) or None,
+                       source=src.get("kind") if src else None, source_title=src.get("title") if src else None)
+            devstats.stage_times(stage.times(), self.original_path(entry_id).stat().st_size
+                                 if self.original_path(entry_id).exists() else 0)
         if not d.exists():
             return  # deleted while indexing
         with self._lock:
@@ -600,12 +713,12 @@ class Library:
                 return
             for k, v in result.items():
                 setattr(cur, k, v)
-            cur.disk_bytes = _dir_size(d)
+            cur.disk_bytes = self._disk(d)
             self._save(cur)
             again = entry_id in self._again       # logs joined it while this job ran: index once more
             self._again.discard(entry_id)
         if again and result.get("status") != "failed":
-            self.reindex(entry_id)
+            self.reindex_logs(entry_id)
         elif result.get("status") == "ready" and result.get("kind") != "cpview":
             self._search_job(entry_id)
 
@@ -660,10 +773,24 @@ class Library:
                 taken = True
             return taken
 
+    def _part_meta(self, entry_id: str) -> dict | None:
+        """vsx.part_meta for an entry, from its text (the VSX Information section and its subsections)."""
+        try:
+            idx = self.index(entry_id)
+        except (NotReady, KeyError):
+            return None
+        secs = idx.sections()
+        top = next((s for s in secs if s.level == 1 and s.name.startswith("VSX Information (CTX")), None)
+        if top is None:
+            return None
+        nxt = next((s for s in secs if s.id > top.id and s.level == 1), None)
+        raw = idx.read(top.start, nxt.start if nxt else idx.src.size)      # start: at the title block
+        return vsx.part_meta_of(vsx.info_section_of(raw.decode("utf-8", "replace").splitlines(keepends=True)))
+
     def _take_part(self, box_id: str, vs: Entry, facts: dict) -> None:
         """Store vs's upload as a part of box_id (with its labels), give the box the case number if it has none,
         and remove the standalone entry."""
-        meta = vsx.part_meta(self.entry_dir(vs.id) / "cpinfo.info") or {"vsid": int(facts["VSX context"])}
+        meta = self._part_meta(vs.id) or {"vsid": int(facts["VSX context"])}
         meta = {k: meta.get(k, "") for k in ("vsid", "name", "type")}
         attached.store_vs_part(self.entry_dir(box_id), self.original_path(vs.id), {
             **meta, "filename": vs.filename, "nickname": vs.nickname, "case_number": vs.case_number,
@@ -700,6 +827,173 @@ class Library:
         self.reindex(entry_id)
         return new
 
+    def _has_parts(self, entry_id: str) -> bool:
+        """Indexed with a main part and a logs part apart (by this version), so the logs can be rebuilt alone."""
+        d = self.entry_dir(entry_id)
+        try:
+            meta = read_meta(d / "index.db")
+            shards = json.loads(search_db_path(d / "index.db").read_text())["shards"]
+        except (OSError, ValueError, sqlite3.Error, KeyError):
+            return False
+        if "main_size" not in meta or not (d / sectionstore.TEXT_MAP).exists() or any("part" not in s for s in shards):
+            return False
+        main_size = int(meta["main_size"])
+        text = sectionstore.open_text(d, self.store)
+        return main_size == 0 or text.read(main_size - 1, main_size) == b"\n"
+
+    def reindex_logs(self, entry_id: str) -> None:
+        """The added logs changed: rebuild only the logs part when the entry has one apart, else index it whole."""
+        e = self.get(entry_id)
+        if e.status != "ready" or e.search_status != "ready" or not self._has_parts(entry_id):
+            self.reindex(entry_id)
+            return
+        with self._lock:
+            idx = self._indexes.pop(entry_id, None)
+            if idx:
+                idx.close()
+        e.status, e.error, e.progress, e.stage = "indexing", None, 0.0, "Waiting"
+        self._save(e)
+        if self._pool:
+            self._pool.submit(self._logs_job, entry_id)
+
+    @staticmethod
+    def _history(d: Path, idx: IndexDB, facts: dict, extras: list[str], progress=None) -> list[str]:
+        """The Logs history step: set the Timezone fact (when the machine names one) and write
+        extras/history.cpview.db from the log sections. Returns the extras list with the history DB in it, or
+        without it when there was nothing to chart."""
+        zone, where = history.zone_of(idx, facts)
+        if where:
+            facts["Timezone"], facts["Timezone from"] = zone, where
+        names = history.build(idx, d / "extras", facts, progress)
+        return [x for x in extras if not history.is_history(x)] + names
+
+    def _logs_job(self, entry_id: str) -> None:
+        """Rebuild the logs part (every stored log source, against the main part's own files, deduplicated as a
+        whole index would) without unpacking, parsing or searching the main upload again."""
+        d = self.entry_dir(entry_id)
+        db = d / "index.db"
+        stage, within = self._stager(entry_id)
+        part = d / "logs.part"
+        t0 = time.monotonic()
+        try:
+            e = self.get(entry_id)
+            meta = read_meta(db)
+            main_size, main_n = int(meta["main_size"]), int(meta["main_sections"])
+            old = sectionstore.read_map(d)
+            text = sectionstore.PiecedText(self.store, old["size"], old["pieces"])
+            stage("Adding logs", 0.1)
+            main_idx = IndexDB(db, text)
+            try:
+                own = logsources.own_files([s for s in main_idx.sections() if s.id < main_n], text.read)
+            finally:
+                main_idx.close()
+            collection = e.kind == "collection"
+            host = "" if collection else e.facts.get("Hostname", "")
+            part.write_bytes(b"")
+            if collection:
+                logsources.synthetic_header(part, logsources.sources(d))
+            logs = logsources.apply(d, part, host, out=part, own=own, read=text.read, settings=self.settings)
+            stage("Reading sections", 0.5)
+            logs_secs = replace_logs(db, part)
+            main_pieces = [p for p in old["pieces"] if p[1] <= main_size]
+            new = sectionstore.store_file(self.store, part, [x - main_size for s in logs_secs for x in (s.start, s.end)]) \
+                if part.stat().st_size else []
+            pieces = main_pieces + [[a + main_size, z + main_size, h] for a, z, h in new]
+            try:
+                sectionstore.write_map(d, main_size + part.stat().st_size, pieces)
+                part_size = part.stat().st_size
+            except BaseException:
+                self.store.release([h for _, _, h in new])
+                raise
+            self.store.release([h for a, z, h in old["pieces"] if z > main_size])
+            part.unlink(missing_ok=True)
+            text = sectionstore.open_text(d, self.store)
+            stage("Reading facts", 0.8)
+            idx = IndexDB(db, text)
+            try:
+                facts = logsources.merge_facts(logsources.sources(d), facts_mod.extract(self.ruleset_provider(), idx),
+                                               collection)
+                stage("Reading history", 0.82)
+                extras = self._history(d, idx, facts, e.extras, within(0.82, 0.85))
+            finally:
+                idx.close()
+            searching = within(0.85, 0.99)
+            stale = build_search(text, db, lambda done, total: searching(done / max(total, 1)), only_logs=True)
+            for p in stale:
+                p.unlink(missing_ok=True)
+            remove_full(db)
+            logsources.drop_files(d)
+            with self._lock:
+                cur = self.get(entry_id)
+                cur.attachments = [a for a in cur.attachments if a.get("kind") == "vs"] + logs
+                cur.facts = facts
+                cur.extras, cur.cpview = extras, [x for x in extras if is_cpview_name(x)]
+                cur.status, cur.error, cur.progress, cur.stage = "ready", None, 1.0, ""
+                cur.search_status, cur.search_progress = "ready", 1.0
+                rebuild_full = cur.full_status in ("ready", "building")
+                cur.full_status, cur.full_progress, cur.full_bytes = ("building" if rebuild_full else ""), 0.0, 0
+                cur.disk_bytes = self._disk(d)
+                self._save(cur)
+                again = entry_id in self._again
+                self._again.discard(entry_id)
+            actions.ok("add-logs", entry_id, sources=len(logs) or None, secs=f"{time.monotonic() - t0:.1f}")
+            devstats.stage_times({f"Logs only: {k}": v for k, v in stage.times().items()}, part_size)
+        except KeyError:
+            return                                   # deleted meanwhile
+        except Exception as ex:  # noqa: BLE001 - the whole index rebuilds the same thing from the stored files
+            part.unlink(missing_ok=True)
+            actions.failed("add-logs", entry_id, ex, secs=f"{time.monotonic() - t0:.1f}")
+            if d.exists():
+                self._pool.submit(self._index_job, entry_id) if self._pool else None
+            return
+        if again:
+            self.reindex_logs(entry_id)
+        elif rebuild_full:
+            self._full_job(entry_id)
+
+    def _move_job(self, entry_id: str) -> None:
+        """A 0.4.7 entry (its own cpinfo.info, shards holding the chunk text) into the section store, while it stays
+        open and searchable: the text is stored and new shards are built beside the old ones, then the entry
+        switches over and the old files go."""
+        d = self.entry_dir(entry_id)
+        info = d / "cpinfo.info"
+        try:
+            if not self._is_legacy(entry_id) or self.get(entry_id).status != "ready":
+                return
+            pieces = sectionstore.store_file(self.store, info, _sections_bounds(d / "index.db"))
+            text = sectionstore.PiecedText(self.store, info.stat().st_size, pieces)
+            try:
+                old_shards = set(d.glob("index.search.*.db"))
+                build_search(text, d / "index.db", swap=True)
+                sectionstore.write_map(d, text.size, pieces)
+            except BaseException:
+                self.store.release(text.hashes())
+                raise
+            with self._lock:
+                idx = self._indexes.pop(entry_id, None)
+                if idx:
+                    idx.close()       # requests still reading it finish first
+            remove_full(d / "index.db")   # its chunk ids belonged to the old shards
+            for p in old_shards:
+                p.unlink(missing_ok=True)
+            info.unlink(missing_ok=True)
+            with self._lock:
+                cur = self.get(entry_id)
+                rebuild_full = cur.full_status == "ready"
+                if rebuild_full:
+                    cur.full_status, cur.full_progress, cur.full_bytes = "building", 0.0, 0
+                elif cur.full_status:
+                    cur.full_status, cur.full_progress, cur.full_bytes = "", 0.0, 0
+                cur.disk_bytes = self._disk(d)
+                self._save(cur)
+            actions.ok("move-to-store", entry_id, pieces=len(pieces))
+            if rebuild_full:
+                self._full_job(entry_id)
+        except KeyError:
+            return
+        except Exception as ex:  # noqa: BLE001 - it keeps working from its own file; tried again next start
+            actions.failed("move-to-store", entry_id, ex)
+
     def _search_job(self, entry_id: str) -> None:
         """Phase 2: full-text index and line offsets, built in parallel shards."""
         d = self.entry_dir(entry_id)
@@ -717,7 +1011,7 @@ class Library:
             for p in d.glob("index.search*"):
                 p.unlink()
             remove_full(d / "index.db")   # a full index of the old chunks would point at the wrong text
-            build_search(d / "cpinfo.info", d / "index.db", progress)
+            build_search(sectionstore.open_text(d, self.store), d / "index.db", progress)
             status = "ready"
         except Exception as ex:  # noqa: BLE001 - shown as search failed on the entry; browsing still works
             actions.failed("search", entry_id, ex)
@@ -738,7 +1032,7 @@ class Library:
                 cur.full_status, cur.full_progress, cur.full_bytes = "building", 0.0, 0
             elif cur.full_status:
                 cur.full_status, cur.full_progress, cur.full_bytes = "", 0.0, 0
-            cur.disk_bytes = _dir_size(d)
+            cur.disk_bytes = self._disk(d)
             self._save(cur)
         if wants_full:
             self._full_job(entry_id)

@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Charts for the Logs history source (history.cpview.db, written from log sections at index time). Built in for
+     every profile; a chart shows only when its table is in the database. -->
+<categories>
+  <category name="Logs history: management server Java heap">
+    <series name="Java heap used % per process" table="java_heap" axis_x="Timestamp" axis_y="used_pct" identifier="process" type="Line" />
+    <series name="Java memory used MB per process" table="java_heap" axis_x="Timestamp" axis_y="used_mb" identifier="process" type="Line" />
+    <series name="Java memory total MB per process" table="java_heap" axis_x="Timestamp" axis_y="total_mb" identifier="process" type="Line" />
+  </category>
+  <category name="Logs history: management API calls">
+    <series name="API calls per minute by command" table="api_calls_per_min" axis_x="Timestamp" axis_y="calls" identifier="command" type="Line" />
+    <series name="Failed API calls per minute by command" table="api_calls_per_min" axis_x="Timestamp" axis_y="failed" identifier="command" type="Line" />
+    <series name="Slowest API call per minute (ms) by command" table="api_calls_per_min" axis_x="Timestamp" axis_y="max_ms" identifier="command" type="Line" />
+    <series name="API call duration (ms) by command" table="api_calls" axis_x="Timestamp" axis_y="duration_ms" identifier="command" type="Scatter" />
+  </category>
+  <category name="Logs history: OS CPU (sar)">
+    <series name="CPU busy % per core" table="sar_cpu" axis_x="Timestamp" axis_y="busy_pct" identifier="cpu" type="Line" />
+    <series name="CPU iowait %" table="sar_cpu" axis_x="Timestamp" axis_y="iowait_pct" identifier="cpu" type="Line" />
+    <series name="CPU steal % (hypervisor)" table="sar_cpu" axis_x="Timestamp" axis_y="steal_pct" identifier="cpu" type="Line" />
+    <series name="Run queue" table="sar_load" axis_x="Timestamp" axis_y="runq_sz" type="Line" />
+    <series name="Load average (1 min)" table="sar_load" axis_x="Timestamp" axis_y="ldavg_1" type="Line" />
+  </category>
+  <category name="Logs history: OS memory and swap (sar)">
+    <series name="Memory used %" table="sar_mem" axis_x="Timestamp" axis_y="memused_pct" type="Line" />
+    <series name="Memory commit %" table="sar_mem" axis_x="Timestamp" axis_y="commit_pct" type="Line" />
+    <series name="Swap out pages/s" table="sar_swap" axis_x="Timestamp" axis_y="pswpout_s" type="Line" />
+  </category>
+  <category name="Logs history: OS network (sar)">
+    <series name="RX kB/s per interface" table="sar_net" axis_x="Timestamp" axis_y="rxkb_s" identifier="iface" type="Line" />
+    <series name="TX kB/s per interface" table="sar_net" axis_x="Timestamp" axis_y="txkb_s" identifier="iface" type="Line" />
+    <series name="RX drops/s per interface" table="sar_neterr" axis_x="Timestamp" axis_y="rxdrop_s" identifier="iface" type="Line" />
+    <series name="RX errors/s per interface" table="sar_neterr" axis_x="Timestamp" axis_y="rxerr_s" identifier="iface" type="Line" />
+  </category>
+  <category name="Logs history: OS disk (sar)">
+    <series name="Disk utilisation % per device" table="sar_dev" axis_x="Timestamp" axis_y="util_pct" identifier="dev" type="Line" />
+    <series name="Disk wait (ms) per device" table="sar_dev" axis_x="Timestamp" axis_y="await" identifier="dev" type="Line" />
+    <series name="Disk transfers/s" table="sar_io" axis_x="Timestamp" axis_y="tps" type="Line" />
+  </category>
+  <category name="Spike detective (cpdata_collector)">
+    <series name="Spike duration (s) per process" table="spike_events" axis_x="Timestamp" axis_y="duration_sec" identifier="process" type="Scatter" />
+    <series name="Spike average CPU % per process" table="spike_events" axis_x="Timestamp" axis_y="avg_cpu" identifier="process" type="Scatter" />
+    <series name="Spike peak CPU % per process" table="spike_events" axis_x="Timestamp" axis_y="peak_cpu" identifier="process" type="Scatter" />
+  </category>
+  <category name="Health check report charts (cpdata_collector)">
+    <series name="Health check: OS memory (MB)" table="hcp_memory_ram_usage" axis_x="Timestamp" axis_y="value" identifier="trace" type="Line" />
+    <series name="Health check: disk usage (MB)" table="hcp_memory_hard_drive" axis_x="Timestamp" axis_y="value" identifier="trace" type="Line" />
+    <series name="Health check: memory per Check Point process (MB)" table="hcp_memory_check_point_processes" axis_x="Timestamp" axis_y="value" identifier="trace" type="Line" />
+    <series name="Health check: CPU usage %" table="hcp_cpu_usage" axis_x="Timestamp" axis_y="value" identifier="trace" type="Line" />
+  </category>
+  <category name="Logs history: policy installs">
+    <series name="Install duration (s) per domain" table="policy_installs" axis_x="Timestamp" axis_y="duration_s" identifier="domain" type="Scatter" />
+    <series name="Failed targets per install" table="policy_installs" axis_x="Timestamp" axis_y="failed" identifier="domain" type="Scatter" />
+    <series name="Policy loading on gateways (s)" table="policy_installs" axis_x="Timestamp" axis_y="fw_loader_s" identifier="domain" type="Scatter" />
+    <series name="Policy compilation (s)" table="policy_installs" axis_x="Timestamp" axis_y="policy_compilation_s" identifier="domain" type="Scatter" />
+  </category>
+  <category name="Logs history: management database (postgres)">
+    <series name="Slow statements (ms)" table="pg_slow" axis_x="Timestamp" axis_y="ms" type="Scatter" />
+    <series name="Checkpoint time (s)" table="pg_checkpoint" axis_x="Timestamp" axis_y="total_s" type="Scatter" />
+  </category>
+  <category name="Logs history: events">
+    <series name="Events by source" table="events" axis_x="Timestamp" axis_y="kind" identifier="source" type="Marker" />
+    <series name="Events per hour by source" table="events_per_hour" axis_x="Timestamp" axis_y="n" identifier="source" type="Scatter" />
+  </category>
+</categories>

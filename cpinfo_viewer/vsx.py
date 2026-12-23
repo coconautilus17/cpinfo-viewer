@@ -172,25 +172,34 @@ def facts(vsx_info: str) -> dict[str, str]:
 def read_info_section(path) -> str:
     """The `VSX Information (CTX N)` section of a cpinfo file, subsections included ("" when there is none). Only a
     real level-1 title counts, so a log line that mentions a context does not make a cpinfo VSX."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        return info_section_of(f)
+
+
+def info_section_of(lines) -> str:
+    """read_info_section for any iterable of text lines (a file, or an entry's text through its index)."""
     eq = "=" * 46
     out: list[str] = []
     prev2, prev1, inside = "", "", False
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for raw in f:
-            line = raw.rstrip("\r\n")
-            if inside:
-                if line == eq and out and out[-1] != eq:
-                    break
-                out.append(line)
-            elif prev2 == eq and prev1.startswith("VSX Information (CTX") and line == eq:
-                inside = True
-            prev2, prev1 = prev1, line
+    for raw in lines:
+        line = raw.rstrip("\r\n")
+        if inside:
+            if line == eq and out and out[-1] != eq:
+                break
+            out.append(line)
+        elif prev2 == eq and prev1.startswith("VSX Information (CTX") and line == eq:
+            inside = True
+        prev2, prev1 = prev1, line
     return "\n".join(out)
 
 
 def part_meta(path) -> dict | None:
     """What a capture is, for joining: {vsid, name, type, box, devices}; None for a non-VSX cpinfo."""
-    text = read_info_section(path)
+    return part_meta_of(read_info_section(path))
+
+
+def part_meta_of(text: str) -> dict | None:
+    """part_meta from the VSX Information section's text (info_section_of)."""
     f = facts(text)
     if not f:
         return None

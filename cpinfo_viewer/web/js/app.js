@@ -6,6 +6,7 @@ import * as viewer from './viewer.js';
 import * as categories from './categories.js';
 import * as howto from './howto.js';
 import * as apidoc from './apidoc.js';
+import * as dev from './dev.js';
 import { watchIncidents } from './incidents.js';
 import { mountOwl, wink, spin } from './owl.js';
 
@@ -18,6 +19,7 @@ const THEMES = [['panes', 'Panes', true], ['studio', 'Studio', true], ['cards', 
 const root = document.documentElement;
 const app = document.getElementById('app');
 let current = null;
+let devOn = false;          // the server runs with CPV_DEV_PAGE=1 (from /api/health)
 
 export const ctx = {
   get profile() { return prefs.get().profile || 'global'; },   // the shared, shipped profile
@@ -91,6 +93,9 @@ function route() {
   } else if (page === 'api') {
     current = apidoc;
     apidoc.render(app, ctx);
+  } else if (page === 'dev' && devOn) {
+    current = dev;
+    dev.render(app, ctx);
   } else {
     current = library;
     library.render(app, ctx);
@@ -127,6 +132,13 @@ document.querySelector('.brand').addEventListener('click', (e) => {
 api.health().then((h) => {
   const v = document.getElementById('app-ver');
   if (v && h.version) v.textContent = `v${h.version} · © Tamir Balva`;
+  if (h.dev) {
+    devOn = true;
+    document.querySelector('header .nav').append(Object.assign(document.createElement('a'), { href: '#/dev', textContent: 'Dev' }));
+    document.querySelector('header .nav a[href="#/dev"]').dataset.nav = 'dev';
+    dev.startHeartbeat();
+    if (location.hash.startsWith('#/dev')) route();
+  }
 }).catch(() => {});
 window.addEventListener('hashchange', route);
 route();

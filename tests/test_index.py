@@ -304,3 +304,48 @@ def test_library_keeps_only_recent_cpinfos_open(tmp_path, modern_info, monkeypat
     assert list(lib._indexes) == ids[1:]          # the least recently used one was closed
     assert first.sections() and lib.index(ids[0]) is not first   # reopening works
     lib.close()
+
+
+@pytest.mark.parametrize("block", [None, 4096])          # 4096: chunks cross read blocks often
+def test_chunk_positions_read_back_the_indexed_lines(big_info, tmp_path, monkeypatch, block):
+    import sqlite3
+    from cpinfo_viewer import index as index_mod
+    from cpinfo_viewer.index import IndexDB, _decode, build_index, CHUNK_LINES
+    if block:
+        monkeypatch.setattr(index_mod, "BLOCK", block)
+    db = tmp_path / "i.db"
+    build_index(big_info, db)
+    i = IndexDB(db, big_info)
+    checked = 0
+    for shard in sorted(tmp_path.glob("i.search.*.db")):
+        con = sqlite3.connect(shard)
+        for sid, first, a, z in con.execute("select section_id, first_line, start, end from chunk_text"):
+            s = i.section(sid)
+            want = i.lines(sid, first, 3 - first + 1 if s.uue else CHUNK_LINES)
+            assert _decode(i.read(a, z)) == "\n".join(want), (sid, first)
+            checked += 1
+        con.close()
+    assert checked > 50
+    i.close()
+
+
+def test_text_through_the_store_reads_like_the_file(big_info, tmp_path):
+    from cpinfo_viewer import sectionstore as S
+    from cpinfo_viewer.index import IndexDB, build_index, build_structure
+    file_db, store_db = tmp_path / "f.db", tmp_path / "s.db"
+    build_index(big_info, file_db)
+    secs = build_structure(big_info, store_db)
+    st = S.Store(tmp_path / "store", S.BlockCache(16 << 20))
+    pieces = S.store_file(st, big_info, [x for s in secs for x in (s.start, s.end)])
+    text = S.PiecedText(st, big_info.stat().st_size, pieces)
+    from cpinfo_viewer.index import build_search
+    build_search(text, store_db)
+    a, b = IndexDB(file_db, big_info), IndexDB(store_db, text)
+    for s in a.sections()[::7]:
+        assert b.raw(s.id) == a.raw(s.id)
+        assert b.lines(s.id, 1, 300) == a.lines(s.id, 1, 300)
+        assert b.lines(s.id, 700, 50) == a.lines(s.id, 700, 50)
+    for mode, q in (("word", "interface"), ("contains", "eth"), ("regex", r"\d+\.\d+\.\d+")):
+        assert [(h.section_id, h.line, h.snippet) for h in b.search(q, mode)] == \
+               [(h.section_id, h.line, h.snippet) for h in a.search(q, mode)]
+    a.close(); b.close()

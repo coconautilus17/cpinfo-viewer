@@ -129,3 +129,25 @@ def test_dv_presets_load():
     assert names == ["Performance", "Memory", "Connection", "Interface", "Policy", "Cluster"]
     conn = [c for c in rs.cpview if c.name == "Connection"][0]
     assert len([s for s in conn.series if s.name == "Overall"]) == 3   # version alternatives kept
+
+
+def test_downsampled_peak_keeps_its_own_time(tmp_path):
+    # cpu 0 spikes at samples 40-44 of 20,000; buckets are wide, but the peak point must sit where the max happened
+    big = make_cpview(tmp_path / "peak.db", samples=20_000)
+    full = cpview.series(big, "UM_STAT_UM_CPU_UM_CPU_ORDERED_TABLE", "cpu_usage", identifier="name_of_cpu", points=10**9)
+    top = max(full["series"][0]["points"], key=lambda p: p[1])
+    r = cpview.series(big, "UM_STAT_UM_CPU_UM_CPU_ORDERED_TABLE", "cpu_usage", identifier="name_of_cpu", points=300)
+    assert r["downsampled"] is True
+    peak = max(r["series"][0]["points"], key=lambda p: p[1])
+    real = {t for t, v in full["series"][0]["points"] if v == top[1]}
+    assert peak[1] == top[1] and peak[0] in real
+    ts = [p[0] for p in r["series"][0]["points"]]
+    assert ts == sorted(ts)                     # min and max points of a bucket come out in time order
+
+
+def test_text_series_every_point_when_asked(db):
+    # repeated events: changes only by default (a status line), every point for marker charts
+    changes = cpview.series(db, "UM_STAT_UM_SYSTEM", "cluster_status")
+    every = cpview.series(db, "UM_STAT_UM_SYSTEM", "cluster_status", changes_only=False)
+    assert len(changes["series"][0]["points"]) == 2
+    assert len(every["series"][0]["points"]) == 120

@@ -28,6 +28,8 @@ class Settings:
     defaults_dir: Path | None = field(default_factory=_default_defaults_dir)
     inbox_interval_s: float = 5
     global_dir: Path = field(default_factory=_global_dir)
+    dev_page: bool = False            # the hidden dev page (space, resources, use); CPV_DEV_PAGE=1
+    cache_mb: int = 512               # unpacked text blocks kept in memory, shared by every user and entry
     retention_days: int = 15          # delete cpinfos this many days after they were added; 0 keeps them forever
     retention_check_s: float = 3600   # how often the server looks for expired cpinfos
     watchdog_s: float = 30            # restart the server when it stops responding this long; 0 turns it off
@@ -48,6 +50,8 @@ class Settings:
             inbox_interval_s=float(e.get("CPV_INBOX_INTERVAL", "5")),
             global_dir=Path(e["CPV_GLOBAL_DIR"]).expanduser() if e.get("CPV_GLOBAL_DIR") else _global_dir(),
             retention_days=int(e.get("CPV_RETENTION_DAYS", "15")),
+            cache_mb=int(e.get("CPV_CACHE_MB", "512")),
+            dev_page=e.get("CPV_DEV_PAGE", "").strip().lower() in ("1", "true", "yes", "on"),
             watchdog_s=float(e.get("CPV_WATCHDOG_SECONDS", "30")),
             debug=e.get("CPV_DEBUG", "").strip().lower() in ("1", "true", "yes", "on"),
         )

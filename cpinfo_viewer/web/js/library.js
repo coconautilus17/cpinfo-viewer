@@ -5,6 +5,8 @@ import { h, clear, debounce, fmtBytes, fmtDate, toast, toastError, ERROR_MS, dia
 import { showActionLog } from './actionlog.js';
 import { spin } from './owl.js';
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 let timer = null;
 let onTheme = null;
 const S = { query: '', sel: null, caseSel: '*' };   // selection survives the 1.5 s refreshes while indexing
@@ -22,11 +24,23 @@ const LOGS_ABOUT = 'Add a log collection to this entry: SmartEventCollectLogs, a
 // Every attached log source except VS captures, which are parts of a VSX box
 const logSources = (e) => (e.attachments || []).filter((a) => a.kind !== 'vs');
 
+// What an entry is doing while it is not done, for the row and the upload panel: "Unpacking 23%", then
+// "Ready, building search 40%" (it can be browsed while search builds).
+export function stageText(e) {
+  if (e.status === 'indexing') return `${e.stage || 'Indexing'} ${Math.round((e.progress || 0) * 100)}%`;
+  if (e.status === 'ready' && e.search_status === 'building') return `Ready, building search ${Math.round((e.search_progress || 0) * 100)}%`;
+  if (e.status === 'ready') return e.search_status === 'failed' ? 'Ready, no search index' : 'Ready';
+  return e.status === 'failed' ? `Failed: ${e.error || ''}` : e.status;
+}
+// Overall bar for the same: indexing fills the first 70%, the search build the rest.
+const stageBar = (e) => e.status === 'indexing' ? 0.7 * (e.progress || 0)
+  : (e.status === 'ready' && e.search_status === 'building') ? 0.7 + 0.3 * (e.search_progress || 0) : 1;
+
 // ---------- shared data ----------
 function model(e) {
   const f = e.facts || {};
-  const status = e.status === 'indexing' ? `indexing ${Math.round((e.progress || 0) * 100)}%`
-    : (e.status === 'ready' && e.search_status === 'building') ? `ready, search ${Math.round((e.search_progress || 0) * 100)}%`
+  const status = e.status === 'indexing' ? stageText(e)
+    : (e.status === 'ready' && e.search_status === 'building') ? stageText(e)
       : (e.status === 'ready' && e.search_status === 'failed') ? 'ready, no search index' : e.status;
   return {
     e, id: e.id, title: e.nickname || e.filename, named: !!e.nickname, file: e.filename, note: e.note || '',
@@ -118,7 +132,7 @@ export function render(root, ctx) {
   const nick = h('input', { class: 'field', placeholder: 'Nickname', 'aria-label': 'Nickname' });
   const caseNo = h('input', { class: 'field', placeholder: 'Case #', 'aria-label': 'Case number' });
   const fileInput = h('input', { type: 'file', class: 'hidden', multiple: true });
-  const progress = h('div', { class: 'row hidden lib-progress' });
+  const progress = h('div', { class: 'hidden lib-progress' });
   const choose = h('button', { class: 'btn primary', type: 'button', onclick: () => fileInput.click() }, 'Choose file');
   fileInput.onchange = () => { uploadFiles([...fileInput.files]); fileInput.value = ''; };
   const dropTarget = (el) => {
@@ -145,22 +159,44 @@ export function render(root, ctx) {
     // with a case number, log collections join the case's entry: send the cpinfos first so they have one to join
     const isCpinfo = (f) => /\.(info|cpinfo)(\.gz|\.tar\.gz|\.tgz)?$/i.test(f.name);
     files = fields.case_number.trim() ? [...files].sort((a, b) => isCpinfo(b) - isCpinfo(a)) : [...files];
+    clear(progress);
+    const followers = [];
     for (const f of files) {
+      // one row per file: the upload, then what the server does with it until it can be searched
       const bar = h('i');
       const label = h('span', { class: 'mono', style: { fontSize: '12px' } }, `${f.name}: uploading`);
-      clear(progress).append(label, h('div', { class: 'progress' }, bar));
+      progress.append(h('div', { class: 'row lib-progress-row' }, label, h('div', { class: 'progress' }, bar)));
       progress.classList.remove('hidden');
       try {
-        const r = await api.upload(f, fields, (p) => { bar.style.width = (p * 100).toFixed(0) + '%'; });
-        label.textContent = r.joined ? `${f.name}: logs added to ${r.nickname || r.filename} (case ${r.case_number}), re-indexing`
-          : `${f.name}: uploaded, indexing`;
+        const r = await api.upload(f, fields, (p) => { bar.style.width = (p * 100).toFixed(0) + '%'; label.textContent = `${f.name}: uploading ${Math.round(p * 100)}%`; });
+        const who = r.joined ? `${f.name} (added to ${r.nickname || r.filename})` : f.name;
+        bar.style.width = '0%';
+        followers.push(follow(r.id, who, label, bar));
         added++;
       } catch (e) { label.textContent = `${f.name}: ${e.message}`; toastError(`${f.name}: ${e.message}`, e.debug); failed = true; }
       await refresh();
     }
     if (added) spin();
     if (!failed && nick.value === fields.nickname && caseNo.value === fields.case_number) { nick.value = ''; caseNo.value = ''; }
+    const results = await Promise.all(followers);
+    if (results.some((ok) => !ok)) failed = true;
     setTimeout(() => progress.classList.add('hidden'), failed ? ERROR_MS : 3000);
+  }
+
+  // Follow one entry until it is searchable (or failed), showing its stage; true when it ended ready.
+  async function follow(id, who, label, bar) {
+    for (;;) {
+      let e;
+      try { e = await api.entry(id); } catch (err) {
+        if (err.status === 404) { label.textContent = `${who}: deleted`; return false; }
+        await sleep(1500); continue;
+      }
+      label.textContent = `${who}: ${stageText(e)}`;
+      bar.style.width = (stageBar(e) * 100).toFixed(0) + '%';
+      if (e.status === 'failed') return false;
+      if (e.status === 'ready' && e.search_status !== 'building') return true;
+      await sleep(700);
+    }
   }
 
   const search = h('input', { class: 'field lib-search', placeholder: 'Find by nickname, case #, host, version, notes', 'aria-label': 'Search the library', value: S.query });

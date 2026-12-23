@@ -6,6 +6,7 @@ import shutil
 import re
 import tarfile
 import zlib
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -45,7 +46,17 @@ def _is_tar(p: Path) -> bool:
         return f.read(5) == b"ustar"
 
 
-def _gunzip(src: Path, dst: Path, max_ratio: int) -> None:
+def _raw_tell(f) -> int:
+    """Bytes read so far from the file under a gzip or tar stream (for progress)."""
+    while hasattr(f, "fileobj") and f.fileobj is not None and f.fileobj is not f:
+        f = f.fileobj
+    try:
+        return f.tell()
+    except (OSError, ValueError, AttributeError):
+        return 0
+
+
+def _gunzip(src: Path, dst: Path, max_ratio: int, progress: Callable[[float], None] | None = None) -> None:
     compressed = max(src.stat().st_size, 1)
     out = 0
     try:
@@ -53,6 +64,8 @@ def _gunzip(src: Path, dst: Path, max_ratio: int) -> None:
             while chunk := fi.read(CHUNK):
                 fo.write(chunk)
                 out += len(chunk)
+                if progress:
+                    progress(min(_raw_tell(fi) / compressed, 1.0))
                 if out > RATIO_FLOOR and out / compressed > max_ratio:
                     raise FormatError(
                         f"Decompressed size exceeds {max_ratio}x the upload (ratio limit); refusing to unpack.")
@@ -93,15 +106,19 @@ def _has_vs(p: Path) -> bool:
     return _tar_has(p, r"^(\./)?vs/\d+/(cmd|files)/")
 
 
-def _untar(src: Path, entry_dir: Path, settings: Settings) -> Materialized:
+def _untar(src: Path, entry_dir: Path, settings: Settings,
+           progress: Callable[[float], None] | None = None) -> Materialized:
     extras_dir = entry_dir / "extras"
     info: Path | None = None
     extras: list[Path] = []
     domain_archives: list[Path] = []
     vs_archives: list[Path] = []
     try:
+        size = max(src.stat().st_size, 1)
         with tarfile.open(src, "r:*") as tf:
             for m in tf:
+                if progress:
+                    progress(min(_raw_tell(tf.fileobj) / size, 1.0))
                 if not m.isreg():
                     continue
                 rel = _safe_member_path(m.name)
@@ -146,20 +163,25 @@ def _untar(src: Path, entry_dir: Path, settings: Settings) -> Materialized:
     return Materialized(info, extras, domain_archives=domain_archives, vs_archives=vs_archives)
 
 
-def materialize(original: Path, entry_dir: Path, settings: Settings) -> Materialized:
+def materialize(original: Path, entry_dir: Path, settings: Settings,
+                progress: Callable[[float], None] | None = None) -> Materialized:
+    """progress(0..1), by bytes read: a .tar.gz reports its gunzip as the first 60% and its tar as the rest."""
     entry_dir.mkdir(parents=True, exist_ok=True)
     src = original
     tmp: Path | None = None
+    report = progress or (lambda _p: None)
+    tar_from = 0.0
     if _is_gzip(src):
         tmp = entry_dir / f".unpacked-{original.name}"   # unique per level: a nested archive unpacks here too
-        _gunzip(src, tmp, settings.max_ratio)
+        _gunzip(src, tmp, settings.max_ratio, lambda p: report(0.6 * p))
         src = tmp
+        tar_from = 0.6
     try:
         with open(src, "rb") as f:
             if f.read(16) == b"SQLite format 3\x00":
                 return Materialized(None, [], kind="cpview")
         if _is_tar(src):
-            result = _untar(src, entry_dir, settings)
+            result = _untar(src, entry_dir, settings, lambda p: report(tar_from + (1 - tar_from) * p))
         else:
             with open(src, "rb") as f:
                 head = f.read(64 * 1024)
@@ -175,6 +197,7 @@ def materialize(original: Path, entry_dir: Path, settings: Settings) -> Material
         with open(result.info_path, "rb") as f:
             if not _looks_like_cpinfo(f.read(64 * 1024)):
                 raise FormatError("The archive's .info file does not look like a cpinfo.")
+        report(1.0)
         return result
     finally:
         if tmp is not None:

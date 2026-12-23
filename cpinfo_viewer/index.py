@@ -23,6 +23,7 @@ from itertools import accumulate
 from pathlib import Path
 from typing import Callable, Literal
 
+from . import sectionstore
 from .parser import Section, parse
 from .rules.model import pyre
 
@@ -50,10 +51,12 @@ create table meta(key text primary key, value text);
 create table sections(id integer primary key, parent_id integer, name text, kind text, level integer,
                       start integer, end integer, line_count integer, uue integer);
 """
+# A chunk row holds where its text is (byte offsets in the entry's text, end before the last newline), not the
+# text: that is read from the section store. Shards from before the store have a text column instead.
 SEARCH_SCHEMA = """
 create table line_offsets(section_id integer primary key, offsets blob);
-create table chunk_text(id integer primary key, section_id integer, first_line integer, text text);
-create virtual table fts_word using fts5(text, content='chunk_text', content_rowid='id', tokenize='unicode61');
+create table chunk_text(id integer primary key, section_id integer, first_line integer, start integer, end integer);
+create virtual table fts_word using fts5(text, content='', tokenize='unicode61');
 """
 # Contentless, detail=none: rowid -> chunk id only. About a quarter of the text size, and it narrows a
 # search to almost the same chunks as a full-detail trigram index (which is ~2x the text).
@@ -76,21 +79,57 @@ def _decode(b: bytes) -> str:
     return b.decode("utf-8", "replace").replace("\r\n", "\n").rstrip("\r")
 
 
-def build_structure(info_path: Path, db_path: Path) -> list[Section]:
+def as_text(src):
+    """A text source (sectionstore.FileText / PiecedText) from a path or a source."""
+    return sectionstore.FileText(src) if isinstance(src, (str, Path)) else src
+
+
+def build_structure(info_path: Path, db_path: Path, main_size: int | None = None) -> list[Section]:
+    """Phase 1: the sections table. main_size: where the logs part starts (the added logs, rebuilt on their own);
+    the sections before it are the main part."""
     res = parse(info_path)
+    meta = [("cpinfo_version", res.cpinfo_version), ("info_size", str(info_path.stat().st_size))]
+    if main_size is not None:
+        meta += [("main_size", str(main_size)), ("main_sections", str(sum(s.start < main_size for s in res.sections)))]
+    _write_structure(db_path, meta, res.sections)
+    return res.sections
+
+
+def _write_structure(db_path: Path, meta: list[tuple], sections: list[Section]) -> None:
     tmp = db_path.with_suffix(".building")
     tmp.unlink(missing_ok=True)
     con = sqlite3.connect(tmp)
     con.executescript(FAST_PRAGMAS + STRUCT_SCHEMA)
-    con.executemany("insert into meta values (?,?)", [("cpinfo_version", res.cpinfo_version),
-                                                      ("info_size", str(info_path.stat().st_size))])
+    con.executemany("insert into meta values (?,?)", meta)
     con.executemany("insert into sections values (?,?,?,?,?,?,?,?,?)",
                     [(s.id, s.parent_id, s.name, s.kind, s.level, s.start, s.end, s.line_count, int(s.uue))
-                     for s in res.sections])
+                     for s in sections])
     con.commit()
     con.close()
     tmp.replace(db_path)
-    return res.sections
+
+
+def read_meta(db_path: Path) -> dict[str, str]:
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    try:
+        return dict(con.execute("select key, value from meta"))
+    finally:
+        con.close()
+
+
+def replace_logs(db_path: Path, part_path: Path) -> list[Section]:
+    """Swap the logs part's sections for those of part_path (the logs part's text on its own), numbered and placed
+    after the main part's, exactly as one index of the whole text gives them. Returns the new logs sections."""
+    meta = read_meta(db_path)
+    main_size, main_n = int(meta["main_size"]), int(meta["main_sections"])
+    main = [s for s in _sections_from(db_path) if s.id < main_n]
+    logs = [Section(id=s.id + main_n, parent_id=None if s.parent_id is None else s.parent_id + main_n, name=s.name,
+                    kind=s.kind, level=s.level, start=s.start + main_size, end=s.end + main_size,
+                    line_count=s.line_count, uue=s.uue)
+            for s in (parse(part_path).sections if part_path.stat().st_size else [])]
+    meta["info_size"] = str(main_size + part_path.stat().st_size)
+    _write_structure(db_path, list(meta.items()), main + logs)
+    return logs
 
 
 def _sections_from(db_path: Path) -> list[Section]:
@@ -102,93 +141,116 @@ def _sections_from(db_path: Path) -> list[Section]:
         con.close()
 
 
-def _build_shard(info_path: Path, out: Path, sections: list[Section], progress=None) -> None:
-    """Search data (line offsets, chunks, FTS) for a contiguous run of sections, into one SQLite file."""
+def _build_shard(text, out: Path, sections: list[Section], progress=None) -> None:
+    """Search data (line offsets, chunk positions, word index) for a contiguous run of sections, into one SQLite
+    file. text: the entry's text source (or a path to a text file)."""
+    text = as_text(text)
     tmp = out.with_suffix(".building")
     tmp.unlink(missing_ok=True)
     con = sqlite3.connect(tmp)
     con.executescript(FAST_PRAGMAS + SEARCH_SCHEMA)
-    rows: list[tuple] = []
+    rows: list[tuple] = []     # chunk_text rows
+    words: list[tuple] = []    # fts_word rows (rowid, text)
     chunk_id = 0
 
     def flush():
         if rows:
-            con.executemany("insert into chunk_text values (?,?,?,?)", rows)
+            con.executemany("insert into chunk_text values (?,?,?,?,?)", rows)
+            con.executemany("insert into fts_word(rowid, text) values (?,?)", words)
             rows.clear()
+            words.clear()
 
-    with open(info_path, "rb") as f:
-        for s in sections:
-            offs = array("Q")
-            line_no = 1            # number of the next line to be seen
-            pending: list[bytes] = []
-            first = 1
-            pos = s.start
-            indexed_limit = 3 if s.uue else None   # uuencoded payloads: header lines only
-            while pos < s.end:
-                f.seek(pos)
-                block = f.read(min(s.end, pos + BLOCK) - pos)
-                if pos + len(block) < s.end:
-                    nl = block.rfind(b"\n")
-                    if nl >= 0:
-                        block = block[:nl + 1]
-                stop = pos + len(block)
-                lines = block.split(b"\n")
-                if block.endswith(b"\n"):
-                    lines.pop()
-                # byte offset of every STEP-th line (1, 257, 513, ...)
-                first_k = (-(line_no - 1)) % STEP
-                if first_k < len(lines):
-                    cum = [0, *accumulate(len(x) + 1 for x in lines)]
-                    offs.extend(pos + cum[k] for k in range(first_k, len(lines), STEP))
-                # full-text chunks of CHUNK_LINES lines
-                if indexed_limit is not None:
-                    room = max(0, indexed_limit - (line_no - 1))
-                    lines = lines[:room]
-                n_lines_block = block.count(b"\n") + (0 if block.endswith(b"\n") else 1)
-                i = 0
-                if pending:                       # top up the chunk left over from the previous block
-                    i = min(len(lines), CHUNK_LINES - len(pending))
-                    pending.extend(lines[:i])
-                    if len(pending) == CHUNK_LINES:
-                        rows.append((chunk_id, s.id, first, _decode(b"\n".join(pending))))
-                        chunk_id += 1
-                        first += CHUNK_LINES
-                        pending = []
-                while i + CHUNK_LINES <= len(lines):  # whole chunks straight from the block
-                    rows.append((chunk_id, s.id, first, _decode(b"\n".join(lines[i:i + CHUNK_LINES]))))
-                    chunk_id += 1
+    def chunk(sid: int, first_line: int, start: int, end: int, lines: list[bytes]) -> None:
+        nonlocal chunk_id
+        rows.append((chunk_id, sid, first_line, start, end))
+        words.append((chunk_id, _decode(b"\n".join(lines))))
+        chunk_id += 1
+
+    for s in sections:
+        offs = array("Q")
+        line_no = 1            # number of the next line to be seen
+        pending: list[bytes] = []
+        pending_start = 0
+        first = 1
+        pos = s.start
+        indexed_limit = 3 if s.uue else None   # uuencoded payloads: header lines only
+        while pos < s.end:
+            block = text.read(pos, min(s.end, pos + BLOCK))
+            if not block:
+                break
+            if pos + len(block) < s.end:
+                nl = block.rfind(b"\n")
+                if nl >= 0:
+                    block = block[:nl + 1]
+            stop = pos + len(block)
+            lines = block.split(b"\n")
+            if block.endswith(b"\n"):
+                lines.pop()
+            cum = [0, *accumulate(len(x) + 1 for x in lines)]   # line k starts at pos + cum[k]
+            # byte offset of every STEP-th line (1, 257, 513, ...)
+            first_k = (-(line_no - 1)) % STEP
+            if first_k < len(lines):
+                offs.extend(pos + cum[k] for k in range(first_k, len(lines), STEP))
+            # full-text chunks of CHUNK_LINES lines
+            if indexed_limit is not None:
+                room = max(0, indexed_limit - (line_no - 1))
+                lines = lines[:room]
+            n_lines_block = block.count(b"\n") + (0 if block.endswith(b"\n") else 1)
+            i = 0
+            if pending:                       # top up the chunk left over from the previous block
+                i = min(len(lines), CHUNK_LINES - len(pending))
+                pending.extend(lines[:i])
+                if len(pending) == CHUNK_LINES:
+                    chunk(s.id, first, pending_start, pos + cum[i] - 1, pending)
                     first += CHUNK_LINES
-                    i += CHUNK_LINES
-                if i < len(lines):
-                    pending.extend(lines[i:])
-                line_no += n_lines_block
-                pos = stop
-                if len(rows) >= INSERT_BATCH:
-                    flush()
-                if progress:
-                    progress(len(block))
-            if pending:
-                rows.append((chunk_id, s.id, first, _decode(b"\n".join(pending))))
-                chunk_id += 1
-            con.execute("insert into line_offsets values (?,?)", (s.id, offs.tobytes()))
+                    pending = []
+                elif i:
+                    pending_end = pos + cum[i] - 1
+            while i + CHUNK_LINES <= len(lines):  # whole chunks straight from the block
+                chunk(s.id, first, pos + cum[i], pos + cum[i + CHUNK_LINES] - 1, lines[i:i + CHUNK_LINES])
+                first += CHUNK_LINES
+                i += CHUNK_LINES
+            if i < len(lines):
+                if not pending:
+                    pending_start = pos + cum[i]
+                pending.extend(lines[i:])
+                pending_end = pos + cum[len(lines)] - 1
+            line_no += n_lines_block
+            pos = stop
+            if len(rows) >= INSERT_BATCH:
+                flush()
+            if progress:
+                progress(len(block))
+        if pending:
+            chunk(s.id, first, pending_start, min(pending_end, s.end), pending)
+        con.execute("insert into line_offsets values (?,?)", (s.id, offs.tobytes()))
     flush()
-    con.execute("insert into fts_word(fts_word) values ('rebuild')")
     con.execute("create index chunk_section on chunk_text(section_id)")
     con.commit()
     con.close()
     tmp.replace(out)
 
-def _build_full_shard(shard: Path, out: Path, progress=None) -> None:
-    """The trigram side file for one search shard (rowid = chunk id)."""
+def _has_text_column(con) -> bool:
+    return any(r[1] == "text" for r in con.execute("pragma table_info(chunk_text)"))
+
+
+def _build_full_shard(shard: Path, out: Path, progress=None, text=None) -> None:
+    """The trigram side file for one search shard (rowid = chunk id). text: the entry's text source, for shards
+    that hold chunk positions instead of the text."""
     tmp = out.with_suffix(".building")
     tmp.unlink(missing_ok=True)
     con = sqlite3.connect(tmp)
     con.executescript(FAST_PRAGMAS + FULL_SCHEMA)
     src = sqlite3.connect(f"file:{shard}?mode=ro", uri=True)
+    legacy = _has_text_column(src)
     last = -1
     while True:
-        rows = src.execute("select id, text from chunk_text where id > ? order by id limit ?",
-                           (last, FULL_BATCH)).fetchall()
+        if legacy:
+            rows = src.execute("select id, text from chunk_text where id > ? order by id limit ?",
+                               (last, FULL_BATCH)).fetchall()
+        else:
+            rows = [(i, _decode(text.read(a, z))) for i, a, z in src.execute(
+                "select id, start, end from chunk_text where id > ? order by id limit ?", (last, FULL_BATCH))]
         if not rows:
             break
         con.executemany("insert into fts_tri(rowid, text) values (?,?)", rows)
@@ -203,13 +265,13 @@ def _build_full_shard(shard: Path, out: Path, progress=None) -> None:
 
 
 def _shard_worker(args) -> None:
-    info_path, out, sections, slot = args
-    _build_shard(Path(info_path), Path(out), [Section(*s) for s in sections], _progress_for(slot))
+    spec, out, sections, slot = args
+    _build_shard(sectionstore.from_spec(spec), Path(out), [Section(*s) for s in sections], _progress_for(slot))
 
 
 def _full_worker(args) -> None:
-    shard, out, slot = args
-    _build_full_shard(Path(shard), Path(out), _progress_for(slot))
+    shard, out, spec, slot = args
+    _build_full_shard(Path(shard), Path(out), _progress_for(slot), sectionstore.from_spec(spec) if spec else None)
 
 
 def _progress_for(slot: int):
@@ -255,37 +317,63 @@ def _run_parallel(worker, jobs: list[tuple], total: int, progress: Callable[[int
             f.result()
 
 
-def build_search(info_path: Path, db_path: Path, progress: Callable[[int, int], None] | None = None,
-                 workers: int | None = None) -> None:
-    """Phase 2. Large files are split into contiguous shards built in parallel processes; the
-    manifest (<name>.search.json) is written last, so search switches on only when all shards exist."""
+def build_search(text, db_path: Path, progress: Callable[[int, int], None] | None = None,
+                 workers: int | None = None, swap: bool = False, only_logs: bool = False) -> list[Path]:
+    """Phase 2. Large texts are split into contiguous shards built in parallel processes; the
+    manifest (<name>.search.json) is written last, so search switches on only when all shards exist.
+    text: the entry's text source or a path to its text file. swap=True keeps the current shards searchable while
+    the new ones build (new file names; the manifest switches at the end, the old files are left to the caller).
+    only_logs=True rebuilds the logs part's shards only, keeping the main part's (same switch at the end).
+    Returns the shard files the manifest no longer lists (for the caller to delete once readers let go)."""
     import json
     import os
+    import uuid
+    text = as_text(text)
     sections = _sections_from(db_path)
-    total = info_path.stat().st_size
+    split = int(read_meta(db_path).get("main_sections", len(sections)))
+    if only_logs:
+        sections = [s for s in sections if s.id >= split]
+    total = sum(s.end - s.start for s in sections) if only_logs else text.size
     if workers is None:
         workers = 1 if total < SHARD_MIN_BYTES else max(1, min(os.cpu_count() or 1, MAX_WORKERS))
-    groups = _partition(sections, workers) or [[]]
+    # main and logs shards apart, so the logs part is rebuilt on its own when a log is added or removed
+    main = [s for s in sections if s.id < split]
+    logs = [s for s in sections if s.id >= split]
+    parted = [("main", g) for g in _partition(main, workers)] + [("logs", g) for g in _partition(logs, workers)]
+    if not parted and not only_logs:
+        parted = [("main", [])]
+    groups = [g for _, g in parted]
     manifest = search_db_path(db_path)
-    manifest.unlink(missing_ok=True)
-    outs = [db_path.with_name(f"{db_path.stem}.search.{i}.db") for i in range(len(groups))]
-    if len(groups) == 1:
+    old = json.loads(manifest.read_text())["shards"] if manifest.exists() else []
+    if not swap and not only_logs:
+        manifest.unlink(missing_ok=True)
+    tag = f"{uuid.uuid4().hex[:8]}." if (swap or only_logs) else ""
+    outs = [db_path.with_name(f"{db_path.stem}.search.{tag}{i}.db") for i in range(len(groups))]
+    if not groups:
+        pass                                  # no logs left: the manifest keeps the main shards only
+    elif len(groups) == 1 or total < SHARD_MIN_BYTES:
         done = [0]
         def one(n):
             done[0] += n
             if progress:
                 progress(done[0], total)
-        _build_shard(info_path, outs[0], groups[0], one)
+        for o, g in zip(outs, groups):          # small: in this process, one after the other
+            _build_shard(text, o, g, one)
     else:
-        _run_parallel(_shard_worker, [(str(info_path), str(o), [tuple(vars(s).values()) for s in g])
+        spec = sectionstore.spec_of(text)
+        _run_parallel(_shard_worker, [(spec, str(o), [tuple(vars(s).values()) for s in g])
                                       for o, g in zip(outs, groups)], total, progress)
-    shards = [{"file": o.name, "first": g[0].id if g else 0, "last": g[-1].id if g else -1}
-              for o, g in zip(outs, groups)]
+    shards = [{"file": o.name, "first": g[0].id if g else 0, "last": g[-1].id if g else -1, "part": part}
+              for o, (part, g) in zip(outs, parted)]
+    if only_logs:
+        shards = [sh for sh in old if sh.get("part", "main") == "main"] + [sh for sh in shards if sh["last"] >= 0]
     tmp = manifest.with_suffix(".building")
     tmp.write_text(json.dumps({"shards": shards}))
     tmp.replace(manifest)
     if progress:
         progress(total, total)
+    keep = {sh["file"] for sh in shards}
+    return [db_path.with_name(sh["file"]) for sh in old if sh["file"] not in keep]
 
 
 def _search_shard_files(db_path: Path) -> list[Path]:
@@ -300,9 +388,11 @@ def _full_file(shard: Path) -> Path:
     return shard.with_name(shard.name.replace(".search.", ".full.", 1))
 
 
-def build_full(db_path: Path, progress: Callable[[int, int], None] | None = None) -> None:
+def build_full(db_path: Path, progress: Callable[[int, int], None] | None = None, text=None) -> None:
     """The optional full index: one trigram side file per search shard, built in parallel processes.
-    The manifest (<name>.full.json) is written last, so searches use it only when every file exists."""
+    The manifest (<name>.full.json) is written last, so searches use it only when every file exists.
+    text: the entry's text source (needed for shards that hold chunk positions)."""
+    text = as_text(text) if text is not None else None
     import json
     shards = _search_shard_files(db_path)
     remove_full(db_path)
@@ -318,9 +408,10 @@ def build_full(db_path: Path, progress: Callable[[int, int], None] | None = None
             done[0] += n
             if progress:
                 progress(done[0], total)
-        _build_full_shard(shards[0], outs[0], one)
+        _build_full_shard(shards[0], outs[0], one, text)
     else:
-        _run_parallel(_full_worker, [(str(sh), str(o)) for sh, o in zip(shards, outs)], total, progress)
+        spec = sectionstore.spec_of(text) if text is not None else None
+        _run_parallel(_full_worker, [(str(sh), str(o), spec) for sh, o in zip(shards, outs)], total, progress)
     man = full_db_path(db_path)
     tmp = man.with_suffix(".building")
     tmp.write_text(json.dumps({"files": [o.name for o in outs]}))
@@ -346,7 +437,7 @@ def build_index(info_path: Path, db_path: Path, progress: Callable[[int, int], N
     build_structure(info_path, db_path)
     build_search(info_path, db_path, progress)
     if full:
-        build_full(db_path)
+        build_full(db_path, text=info_path)
 
 
 POOL_SIZE = 4          # connections per database file, opened as needed
@@ -415,9 +506,10 @@ class _Pool:
 
 
 class IndexDB:
-    def __init__(self, db_path: Path, info_path: Path):
+    def __init__(self, db_path: Path, text):
+        """text: the entry's text source (sectionstore.PiecedText or FileText) or a path to its text file."""
         self.db_path = db_path
-        self.info_path = info_path
+        self.src = as_text(text)
         # The server reads one IndexDB from many threads at once, and a sqlite3 connection must not be used
         # by two threads at a time (#6): every database file has a small pool of connections instead.
         self._main = _Pool(db_path)
@@ -553,16 +645,13 @@ class IndexDB:
         else:
             pos, n = s.start, 1   # before phase 2: scan from the section start
         out: list[str] = []
-        with open(self.info_path, "rb") as f:
-            f.seek(pos)
-            while pos < s.end and len(out) < count:
-                line = f.readline()
-                if not line:
+        window = 64 << 10 if offs else 1 << 20
+        for line in sectionstore.iter_lines(self.src, pos, s.end, window):
+            if n >= start:
+                out.append(_decode(line.rstrip(b"\n")))
+                if len(out) >= count:
                     break
-                pos += len(line)
-                if n >= start:
-                    out.append(_decode(line.rstrip(b"\n")))
-                n += 1
+            n += 1
         return out
 
     def text(self, section_id: int) -> str:
@@ -570,9 +659,11 @@ class IndexDB:
 
     def raw(self, section_id: int) -> bytes:
         s = self.section(section_id)
-        with open(self.info_path, "rb") as f:
-            f.seek(s.start)
-            return f.read(s.end - s.start)
+        return self.src.read(s.start, s.end)
+
+    def read(self, start: int, end: int) -> bytes:
+        """Bytes start..end of the entry's text (offsets as in the sections table)."""
+        return self.src.read(start, end)
 
     def search(self, q: str, mode: Literal["word", "contains", "regex"] = "word",
                section_ids: list[int] | None = None, limit: int = 500, deadline: float | None = None) -> list[Hit]:
@@ -599,57 +690,80 @@ class IndexDB:
             ids = self._candidates(n, literals) if literals else None
             with pool.use() as con:
                 if rx is not None:
-                    hits += self._regex_shard(con, rx, section_ids, limit - len(hits), deadline, ids)
+                    hits += self._regex_shard(con, rx, section_ids, limit - len(hits), deadline, ids, self.src)
                 else:
-                    hits += self._search_shard(con, q, mode, section_ids, limit - len(hits), ids)
+                    hits += self._search_shard(con, q, mode, section_ids, limit - len(hits), ids, deadline)
             if len(hits) >= limit:
                 break
         return hits
 
-    def _search_shard(self, con, q: str, mode: str, section_ids, limit: int, ids: list[int] | None) -> list[Hit]:
+    def _search_shard(self, con, q: str, mode: str, section_ids, limit: int, ids: list[int] | None,
+                      deadline: float | None = None) -> list[Hit]:
+        legacy = _legacy(con)
         if mode == "word":
             pat = re.compile(r"(?<![\w])" + r"\s+".join(map(re.escape, q.split())) + r"(?![\w])", re.I)
             rows = _chunk_rows(con, section_ids, None, "c.id in (select rowid from fts_word where fts_word match ?)",
-                               ['"' + q.replace('"', '""') + '"'])
-        else:
-            pat = re.compile(re.escape(q), re.I)
+                               ['"' + q.replace('"', '""') + '"'], self.src)
+            return _matching_lines(rows, pat, limit, None)
+        pat = re.compile(re.escape(q), re.I)
+        if legacy:
             rows = _chunk_rows(con, section_ids, ids, "instr(lower(c.text), lower(?)) > 0" if ids is None else "",
-                               [q] if ids is None else [])
-        return _matching_lines(rows, pat, limit, None)
+                               [q] if ids is None else [], self.src)
+            return _matching_lines(rows, pat, limit, None)
+        # chunk text lives in the store: every chunk in scope is read, a chunk without the text is skipped whole
+        return _matching_lines(_chunk_rows(con, section_ids, ids, src=self.src), pat, limit, deadline,
+                               needle=q.lower(), what="search")
 
     @staticmethod
     def _regex_shard(con, rx: re.Pattern, section_ids, limit: int, deadline: float | None,
-                     ids: list[int] | None = None) -> list[Hit]:
-        return _matching_lines(_chunk_rows(con, section_ids, ids), rx, limit, deadline)
+                     ids: list[int] | None = None, src=None) -> list[Hit]:
+        return _matching_lines(_chunk_rows(con, section_ids, ids, src=src), rx, limit, deadline)
 
 
 ID_BATCH = 500   # chunk ids per query when reading the chunks the full index picked
 
 
-def _chunk_rows(con, section_ids, ids: list[int] | None, cond: str = "", params: list | None = None):
+def _legacy(con) -> bool:
+    """A shard from before the section store (its chunks hold their text)."""
+    return _has_text_column(con)
+
+
+def _chunk_rows(con, section_ids, ids: list[int] | None, cond: str = "", params: list | None = None, src=None):
     """(section_id, first_line, text) of a shard's chunks in order: all of them, or only `ids`, then
-    narrowed by `cond` and the section scope."""
+    narrowed by `cond` and the section scope. The text comes from the shard (older shards) or from src."""
     where = [cond] if cond else []
     params = list(params or [])
     if section_ids is not None:
         where.append(f"c.section_id in ({','.join('?' * len(section_ids))})")
         params += list(section_ids)
-    sql = "select c.section_id, c.first_line, c.text from chunk_text c"
+    legacy = _legacy(con)
+    sql = ("select c.section_id, c.first_line, c.text from chunk_text c" if legacy
+           else "select c.section_id, c.first_line, c.start, c.end from chunk_text c")
+
+    def out(cur):
+        if legacy:
+            yield from cur
+        else:
+            for sid, first, a, z in cur:
+                yield sid, first, _decode(src.read(a, z))
     if ids is None:
-        yield from con.execute(sql + (" where " + " and ".join(where) if where else "") + " order by c.id", params)
+        yield from out(con.execute(sql + (" where " + " and ".join(where) if where else "") + " order by c.id", params))
         return
     for i in range(0, len(ids), ID_BATCH):
         batch = ids[i:i + ID_BATCH]
         w = [f"c.id in ({','.join('?' * len(batch))})", *where]
-        yield from con.execute(sql + " where " + " and ".join(w) + " order by c.id", [*batch, *params])
+        yield from out(con.execute(sql + " where " + " and ".join(w) + " order by c.id", [*batch, *params]))
 
 
-def _matching_lines(rows, pat: re.Pattern, limit: int, deadline: float | None) -> list[Hit]:
+def _matching_lines(rows, pat: re.Pattern, limit: int, deadline: float | None, needle: str | None = None,
+                    what: str = "regex search") -> list[Hit]:
     hits: list[Hit] = []
     for sid, first, text in rows:
         if deadline is not None and time.monotonic() > deadline:
-            raise TimeoutError("The regex search took too long; make the pattern more specific or narrow the "
+            raise TimeoutError(f"The {what} took too long; make the pattern more specific or narrow the "
                                "scope (section, sections or category).")
+        if needle is not None and needle not in text.lower():
+            continue
         for i, line in enumerate(text.split("\n")):
             if pat.search(line):
                 hits.append(Hit(sid, first + i, _snippet(line, pat)))

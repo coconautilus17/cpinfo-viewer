@@ -18,10 +18,11 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import actions, cpview, policy, sqlite_view, topology, watchdog
+from . import actions, cpview, devstats, perf, policy, sqlite_view, topology, watchdog
+from . import history as logs_history
 from .config import Settings
 from .formats import FormatError
 from .index import SearchNotReady
@@ -147,6 +148,10 @@ def create_app(settings: Settings) -> FastAPI:
         state["profiles"] = profiles
         state["shares"] = ShareStore(settings)
         state["lib"] = Library(settings, profiles.builtin)
+        if settings.dev_page:
+            devstats.start(settings.data_dir, state["lib"], _app_version())
+        else:
+            devstats.stop()
         app.state.library = state["lib"]
         for msg in storage.check(settings.data_dir):
             logging.getLogger("cpinfo_viewer").error("%s", msg)
@@ -172,6 +177,7 @@ def create_app(settings: Settings) -> FastAPI:
             janitor.stop()
         if watcher:
             watcher.stop()
+        devstats.stop()
         state["lib"].close()
         profiles.close()
 
@@ -181,6 +187,8 @@ def create_app(settings: Settings) -> FastAPI:
     app.state.settings = settings
     if inflight is not None:
         app.add_middleware(lambda app: _attach(inflight, app))
+    if settings.dev_page:
+        app.add_middleware(lambda app: devstats.Middleware(app))
 
     def lib() -> Library:
         return state["lib"]
@@ -222,8 +230,32 @@ def create_app(settings: Settings) -> FastAPI:
         last 7 days the watchdog restarted a hung or crashed server (kind, time, back_at, requests running)."""
         # storage: problems writing the data folder (shown as a banner in the Library); empty when all is well
         # incidents: times the watchdog restarted a hung or crashed server (shown once as a pop-up in each browser)
-        return {"ok": True, "builtin": profiles().builtin_source(), "storage": storage.check(settings.data_dir),
-                "incidents": watchdog.incidents(settings.data_dir), "version": _app_version()}
+        out = {"ok": True, "builtin": profiles().builtin_source(), "storage": storage.check(settings.data_dir),
+               "incidents": watchdog.incidents(settings.data_dir), "version": _app_version()}
+        if settings.dev_page:
+            out["dev"] = True          # the hidden dev page is on (the menu shows its link)
+        return out
+
+    if settings.dev_page:
+        @app.get("/api/dev/stats", include_in_schema=False)
+        def dev_stats():
+            """The dev page's numbers (CPV_DEV_PAGE=1 only)."""
+            return devstats.current.snapshot() if devstats.current else Response(status_code=404)
+
+        @app.post("/api/dev/beat", status_code=204, include_in_schema=False)
+        def dev_beat(body: dict):
+            """A browser tab's heartbeat: {tab: a random id the tab keeps}; counted, never stored or shown."""
+            tab = str(body.get("tab", ""))
+            if not (8 <= len(tab) <= 64) or not re.fullmatch(r"[A-Za-z0-9-]+", tab):
+                raise ValueError("tab must be 8-64 letters, digits or dashes")
+            if devstats.current:
+                devstats.current.beat(tab)
+            return Response(status_code=204)
+    else:
+        @app.api_route("/api/dev/{rest:path}", methods=["GET", "POST", "PUT", "DELETE"], include_in_schema=False)
+        def dev_off(rest: str):
+            """The dev page is off: its paths do not exist."""
+            return JSONResponse({"error": "Not Found"}, status_code=404)
 
     @app.get("/api/usage")
     def usage():
@@ -452,6 +484,25 @@ def create_app(settings: Settings) -> FastAPI:
         body = (await request.body()).decode("utf-8", "replace")
         return PlainTextResponse(body, headers=_attachment(name + ".edited.txt"))
 
+    RENDER_CSP = ("sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; default-src 'none'; "
+                  "img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; font-src data:")
+
+    @app.get("/api/entries/{eid}/sections/{sid}/render", response_class=HTMLResponse)
+    def render_html(eid: str, sid: int):
+        """An HTML section (a cpm_doctor report, say) as a page, for a sandboxed frame: its own inline script and
+        styles run, nothing is loaded from elsewhere, and the sandbox (no same-origin) keeps it away from the
+        viewer's storage and API. Links open in a new tab. 404 for a section that is not a .html / .htm file."""
+        idx = lib().index(eid)
+        s = idx.section(sid)
+        if not re.search(r"\.html?$", logs_history.SRC.sub("", s.name), re.I):
+            raise HTTPException(404, "Only an .html section can be rendered")
+        text = "\n".join(logs_history.strip_banner(logs_history._lines(idx, s)))
+        m = re.search(r"<head[^>]*>", text, re.I)
+        base = '<base target="_blank">'
+        text = text[:m.end()] + base + text[m.end():] if m else base + text
+        return HTMLResponse(text, headers={"Content-Security-Policy": RENDER_CSP, "X-Content-Type-Options": "nosniff",
+                                           "Referrer-Policy": "no-referrer"})
+
     @app.get("/api/entries/{eid}/sections/{sid}/download")
     def download_embedded(eid: str, sid: int):
         """Download an embedded (uuencoded) file, decoded, for example a SQLite database."""
@@ -490,8 +541,13 @@ def create_app(settings: Settings) -> FastAPI:
                 raise KeyError(f"No category named {category!r} in profile {profile!r}")
             scope = categories_mod.resolve(cats[category], idx)
         limit = max(1, min(limit, 5000))
+        t0 = time.monotonic()
         try:
             hits = idx.search(q, mode=mode, section_ids=scope, limit=limit, deadline=deadline)
+            devstats.search(mode, time.monotonic() - t0)
+        except TimeoutError:
+            devstats.search(mode, time.monotonic() - t0, cut=True)
+            raise
         except SearchNotReady:
             e = lib().get(eid)
             raise NotReady(f"The search index is still being built ({round(e.search_progress * 100)}%). "
@@ -731,7 +787,8 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/entries/{eid}/cpview")
     def cpv_overview(eid: str, source: str | None = None, profile: str = DEFAULT):
         """CPView history of a cpinfo: its databases (sources), the time range, sample count and the profile's chart
-        sections resolved for this database (only series whose table has data). user: true marks a user-defined
+        sections resolved for this database (only series whose table has data). zone: the machine's time zone
+        and where it was read ({zone, from}), null when the cpinfo does not say. user: true marks a user-defined
         section (from the profile), false a predefined one. starter_missing: starter sections (shipped with
         cpinfo-viewer) the profile lacks, which POST /api/profiles/{name}/cpview-starter adds back. sources is
         empty when there is none."""
@@ -740,9 +797,20 @@ def create_app(settings: Settings) -> FastAPI:
             return {"sources": []}
         sch = cpview.schema(db)
         builtin = {c.name for c in profiles().builtin().cpview}
-        return {"sources": lib().get(eid).cpview, "source": src, "range": sch["range"], "samples": sch["samples"],
+        e = lib().get(eid)
+        zone = ({"zone": e.facts["Timezone"], "from": e.facts.get("Timezone from", "")}
+                if e.facts.get("Timezone") else None)
+        return {"sources": e.cpview, "source": src, "range": sch["range"], "samples": sch["samples"], "zone": zone,
                 "presets": [{**p, "user": p["name"] not in builtin} for p in cpview.presets(db, ruleset(profile).cpview)],
                 "starter_missing": profiles().missing_starter_cpview(profile)}
+
+    @app.get("/api/entries/{eid}/perf-summary")
+    def perf_summary(eid: str):
+        """The Performance tab: rows {group, label, value, status: ok|info|warn|bad, source} read from the machine's
+        command output (source: the section id to open), and checks: the results of the health check and
+        cpm_doctor runs in the upload {tool, test, result: error|warning|info|ok|skipped, summary, fix, details,
+        sk, group, source}, errors first. Rows whose source is not in the upload are left out."""
+        return perf.summary(lib().index(eid), lib().get(eid).facts)
 
     @app.get("/api/entries/{eid}/cpview/schema")
     def cpv_schema(eid: str, source: str | None = None):
@@ -754,14 +822,16 @@ def create_app(settings: Settings) -> FastAPI:
 
     @app.get("/api/entries/{eid}/cpview/series")
     def cpv_series(eid: str, table: str, y: str, x: str = "Timestamp", identifier: str | None = None,
-                   start: int | None = None, end: int | None = None, points: int = 2000, source: str | None = None):
+                   start: int | None = None, end: int | None = None, points: int = 2000, source: str | None = None,
+                   changes_only: bool = True):
         """Points for one chart: column y of table over x (Timestamp), split per identifier column when given (per
-        core, per interface), between start and end (Unix seconds), thinned to about points."""
+        core, per interface), between start and end (Unix seconds), thinned to about points. A text column keeps
+        only its changes unless changes_only=false (marker charts, where every repeat is an event)."""
         _src, db = cpv_db(eid, source)
         if db is None:
             raise KeyError("This entry has no CPView history database")
         return cpview.series(db, table, y, x=x, identifier=identifier or None, start=start, end=end,
-                             points=max(50, min(points, 10000)))
+                             points=max(50, min(points, 10000)), changes_only=changes_only)
 
     # ---------- objects & policy (from objects_5_0.C / rulebases_5_0.fws) ----------
     policy_cache: dict[str, policy.Model] = {}

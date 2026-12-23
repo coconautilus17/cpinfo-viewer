@@ -1,11 +1,11 @@
 // CPView history workspace: presets + explorer on the left, one chart per selected series on a shared time axis.
 import { api } from './api.js';
 import { h, clear, debounce, toast, toastError, dialog, prefs } from './util.js';
-import { drawChart, unitOf, fmtTime, seriesColor, CHART_MARGIN } from './charts.js';
-import { clampWin, zoomAt, panBy, toInput, fromInput } from './timewin.js';
+import { drawChart, unitOf, fmtTime, byPeak, seriesColor, CHART_MARGIN } from './charts.js';
+import { clampWin, zoomAt, panBy, toInput, fromInput, zoneChoices, zoneOf } from './timewin.js';
 import { idFilter } from './idfilter.js';
 import { splitPane } from './split.js';
-import { tableLabel, columnLabel } from './cpvnames.js';
+import { tableLabel, columnLabel, sourceLabel } from './cpvnames.js';
 
 // Explorer names: readable (the default) or the database's own, switched by a button and kept per browser
 const readableNames = () => prefs.get().cpvRawNames !== true;
@@ -39,13 +39,27 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
   clear(root).append(side, handle, main);
   splitPane(root, handle, side, { key: 'cpview', cssVar: '--cpvw', min: 180, restMin: 360 });
   const win = () => clampWin([state.start ?? full[0], state.end ?? full[1]], full);
+  // display zone: the machine's (default, when the cpinfo names it), the browser's, UTC or any zone; remembered
+  const ZONE_KEY = 'cpv.zone';
+  let zoneChoice = localStorage.getItem(ZONE_KEY) || 'machine';
+  const tz = () => zoneOf(zoneChoice, ov.zone);
+  let allZones = [];
+  try { allZones = Intl.supportedValuesOf('timeZone'); } catch { /* old browser: machine, browser, UTC only */ }
+  const zoneSel = h('select', { class: 'field cpv-zone', 'aria-label': 'Time zone', title: 'Time zone for the axes, tooltips and From / To' },
+    zoneChoices(ov.zone, full[1], allZones).map((z) => new Option(z.label, z.value, false, z.value === zoneChoice)));
+  if (zoneSel.value !== zoneChoice) zoneChoice = zoneSel.value;   // a remembered zone this browser lacks
+  zoneSel.onchange = () => {
+    zoneChoice = zoneSel.value; localStorage.setItem(ZONE_KEY, zoneChoice);
+    for (const c of allCards()) drawCard(c);
+    for (const f of syncs) f();
+  };
   main.append(h('div', { class: 'row cpv-bar' },
     ov.sources.length > 1 ? (() => {
-      const sel = h('select', { class: 'field', 'aria-label': 'CPView database' }, ov.sources.map((s) => new Option(s, s, false, s === ov.source)));
+      const sel = h('select', { class: 'field', 'aria-label': 'CPView database' }, ov.sources.map((s) => new Option(sourceLabel(s), s, false, s === ov.source)));
       sel.onchange = () => { state.source = sel.value; state.selected = []; onChange(); cleanup(); clear(container); cpviewView(container, entryId, profile, state, onChange); };
       return sel;
-    })() : h('span', { class: 'mono muted', style: { fontSize: '12px' } }, ov.source),
-    h('span', { style: { flex: 1 } }), rangeLbl), charts);
+    })() : h('span', { class: 'mono muted', style: { fontSize: '12px' } }, sourceLabel(ov.source)),
+    h('span', { style: { flex: 1 } }), rangeLbl, zoneSel), charts);
 
   // ---------- left: presets + explorer ----------
   function drawSide() {
@@ -280,9 +294,10 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
   function controls() {
     const from = h('input', { type: 'datetime-local', class: 'field mono', 'aria-label': 'From', step: 60 });
     const to = h('input', { type: 'datetime-local', class: 'field mono', 'aria-label': 'To', step: 60 });
-    for (const x of [from, to]) { x.min = toInput(full[0]); x.max = toInput(full[1] + 59); }
+    const bounds = () => { for (const x of [from, to]) { x.min = toInput(full[0], tz()); x.max = toInput(full[1] + 59, tz()); } };
+    bounds();
     const apply = () => {
-      const a = fromInput(from.value), b = fromInput(to.value);
+      const a = fromInput(from.value, tz()), b = fromInput(to.value, tz());
       if (a === null || b === null) return;
       if (b <= a) { toast('"To" must be later than "From".'); sync(); return; }
       setWin([a, b]);
@@ -317,7 +332,7 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
     });
     const sync = () => {
       const [s, e] = win();
-      from.value = toInput(s); to.value = toInput(e);
+      bounds(); from.value = toInput(s, tz()); to.value = toInput(e, tz());
       const W = full[1] - full[0] || 1;
       const wp = Math.max(1.5, ((e - s) / W) * 100);
       thumb.style.width = wp + '%';
@@ -382,7 +397,9 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
     c.dataKey = key;
     const gen = ++c.gen;
     const s = c.s;
-    api.cpviewSeries(entryId, { source: state.source, table: s.table, y: s.axis_y, x: s.axis_x, identifier: s.identifier, start, end, points })
+    // Logs history events: every event is a mark (CPView's own status columns keep only their changes)
+    const every = s.type === 'Marker' && /^history(_SGM_\d+_\d+)?\.cpview\.db$/.test(state.source) ? 'false' : undefined;
+    api.cpviewSeries(entryId, { source: state.source, table: s.table, y: s.axis_y, x: s.axis_x, identifier: s.identifier, start, end, points, changes_only: every })
       .then((data) => {
         if (gen !== c.gen) return;   // the window moved on while this was loading
         const color = s.color ? `rgb(${s.color.join(',')})` : null;
@@ -414,9 +431,9 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
     const shown = all.filter((x) => keep(x.id) && !hidden.has(String(x.id)));
     const height = c.big ? Math.max(280, Math.round(window.innerHeight * 0.85) - 230) : 170;
     if (!shown.length) box.replaceChildren(h('div', { class: 'muted', style: { padding: '10px' } }, 'Every series is filtered out.'));
-    else drawChart(box, { ...data, series: shown }, { start, end, height, unit: unitOf(s.axis_y, s.table), type: s.type, color, title: s.name, onZoom: (a, b) => setWin(a === null ? full : [a, b]) });
-    if (all.length > 1 || all[0]?.id) {   // legend: every series; click one to hide or show it
-      legend.replaceChildren(...all.slice(0, c.big ? 256 : 64).map((x) => {
+    else drawChart(box, { ...data, series: shown }, { start, end, height, unit: unitOf(s.axis_y, s.table), type: s.type, color, title: s.name, tz: tz(), onZoom: (a, b) => setWin(a === null ? full : [a, b]) });
+    if (all.length > 1 || all[0]?.id) {   // legend: every series, highest in this window first; click one to hide or show it
+      legend.replaceChildren(...byPeak([...all], start, end).slice(0, c.big ? 256 : 64).map((x) => {
         const off = !keep(x.id) || hidden.has(String(x.id));
         return h('span', { class: 'cpv-leg' + (off ? ' off' : ''), role: 'button', tabindex: '0', title: off ? 'Show' : 'Hide',
           onclick: () => {
@@ -478,7 +495,7 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
 
   const pc = controls();
   main.insertBefore(pc.el, charts);
-  syncs.add(() => { const [s, e] = win(); rangeLbl.textContent = `${fmtTime(s, e - s)} to ${fmtTime(e, e - s)} · ${fmtSpan(e - s)}`; });
+  syncs.add(() => { const [s, e] = win(); rangeLbl.textContent = `${fmtTime(s, e - s, tz())} to ${fmtTime(e, e - s, tz())} · ${fmtSpan(e - s)}`; });
   for (const f of syncs) f();
   if (!readonly) await loadOrder();
   drawSide();

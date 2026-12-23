@@ -2,15 +2,16 @@
 # One folder (fast start, fewer antivirus false alarms); the console window is the "server is running" window.
 import os
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_data_files, collect_submodules
 
 HERE = SPECPATH                                   # noqa: F821 (set by PyInstaller)
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 PKG = os.path.join(ROOT, "cpinfo_viewer")
 ICON = os.path.join(HERE, "cpinfo-viewer.ico")
 
-datas = [(os.path.join(PKG, d), f"cpinfo_viewer/{d}") for d in ("web", "starter_profile", "global_profile")]
-hidden = collect_submodules("uvicorn") + collect_submodules("cpinfo_viewer")
+datas = [(os.path.join(PKG, d), f"cpinfo_viewer/{d}") for d in ("web", "starter_profile", "global_profile", "history_charts")]
+datas += collect_data_files("tzdata")             # Windows has no zone database: zoneinfo reads it from tzdata
+hidden = collect_submodules("uvicorn") + collect_submodules("cpinfo_viewer") + collect_submodules("zstandard")
 
 a = Analysis([os.path.join(HERE, "launcher.py")], pathex=[ROOT], datas=datas, hiddenimports=hidden,  # noqa: F821
              excludes=["tkinter", "pytest"])

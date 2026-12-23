@@ -32,11 +32,12 @@ def is_cpview_name(name: str) -> bool:
 
 
 def prepare(src: Path, cache_dir: Path) -> Path:
-    """Return a plain SQLite copy of a CPView DB (.dat or .dat.gz), decompressed once into cache_dir."""
+    """Return a plain SQLite copy of a CPView DB (.dat or .dat.gz), decompressed into cache_dir once, and again
+    when the database is rewritten (the Logs history DB changes when logs are added or removed)."""
     cache_dir.mkdir(parents=True, exist_ok=True)
     out = cache_dir / (src.name.removesuffix(".gz") + ".sqlite")
     with _lock:
-        if not out.exists():
+        if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
             tmp = out.with_suffix(".tmp")
             with open(src, "rb") as f:
                 head = f.read(2)
@@ -114,15 +115,17 @@ def _col(table: dict, name: str | None) -> dict | None:
 
 
 def series(db: Path, table: str, y: str, x: str = "Timestamp", identifier: str | None = None,
-           start: int | None = None, end: int | None = None, points: int = DEFAULT_POINTS) -> dict:
+           start: int | None = None, end: int | None = None, points: int = DEFAULT_POINTS,
+           changes_only: bool = True) -> dict:
     """Points per series for one chart. Results are reused (the DB copy never changes): panning back,
-    reopening a tab or a close-up asks for the same window again."""
-    return _series_cached(str(db), db.stat().st_mtime, table, y, x, identifier, start, end, points)
+    reopening a tab or a close-up asks for the same window again. A text column keeps only its changes (a status
+    line) unless changes_only is False (events drawn as markers, where each repeat is an event)."""
+    return _series_cached(str(db), db.stat().st_mtime, table, y, x, identifier, start, end, points, changes_only)
 
 
 @lru_cache(maxsize=64)
 def _series_cached(db_s: str, _mtime: float, table: str, y: str, x: str, identifier: str | None,
-                   start: int | None, end: int | None, points: int) -> dict:
+                   start: int | None, end: int | None, points: int, changes_only: bool = True) -> dict:
     db = Path(db_s)
     s = _schema(db)
     t = s["tables"].get(table)
@@ -152,16 +155,19 @@ def _series_cached(db_s: str, _mtime: float, table: str, y: str, x: str, identif
         downsampled = False
         if not text and n > 2 * per * ids:
             width = max(1, (hi - lo) // per + 1)
-            rows = con.execute(
-                f'select {idsel}, ({q(xcol["name"])} - ?) / ? as b, min({q(xcol["name"])}), max({q(xcol["name"])}), '
-                f'min({q(ycol["name"])}), max({q(ycol["name"])}) from "{table}" where {W} group by 1, 2 order by 1, 2',
-                [lo, width, *args]).fetchall()
+            # each bucket's lowest and highest point at the time it happened (SQLite gives a bare column the value
+            # of the row that holds the min or max), not at the bucket's edges: a peak is drawn where it was
+            ext = {}
+            for fn in ("min", "max"):
+                for ident, b, tv, v in con.execute(
+                        f'select {idsel}, ({q(xcol["name"])} - ?) / ? as b, {q(xcol["name"])}, {fn}({q(ycol["name"])}) '
+                        f'from "{table}" where {W} group by 1, 2', [lo, width, *args]):
+                    ext.setdefault((ident, b), []).append((tv, v))
             grouped: dict = {}
-            for ident, _b, t0, t1, vmin, vmax in rows:
+            for (ident, _b), pair in sorted(ext.items(), key=lambda kv: (_natural(str(kv[0][0])), kv[0][1])):
                 pts = grouped.setdefault(ident, [])
-                pts.append([t0, vmin])
-                if t1 != t0 or vmax != vmin:
-                    pts.append([t1, vmax])
+                for tv, v in sorted(set(pair)):
+                    pts.append([tv, v])
             downsampled = True
         else:
             grouped = {}
@@ -176,6 +182,9 @@ def _series_cached(db_s: str, _mtime: float, table: str, y: str, x: str, identif
         label = ref.get(ident, ident) if icol and icol["enum"] else ident
         if text:
             vals = [[tv, ref.get(v, v) if ycol["enum"] else v] for tv, v in pts]
+            if not changes_only:
+                out.append({"id": "" if not icol else str(label), "points": vals})
+                continue
             dedup = []
             for p in vals:   # keep changes only (and every point of a custom x axis, deduplicated)
                 if not dedup or (x == "Timestamp" and p[1] != dedup[-1][1]) or (x != "Timestamp" and p != dedup[-1]):

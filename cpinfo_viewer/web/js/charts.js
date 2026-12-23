@@ -1,6 +1,10 @@
 // Small SVG time-series charts for CPView history. No libraries; colours come from CSS variables.
+import { wallParts, offsetAt } from './timewin.js';
 const NS = 'http://www.w3.org/2000/svg';
-const PALETTE = ['var(--acc)', 'var(--ink)', '#2f7fd1', '#2f8f4e', '#b4540a', '#8a3ffc', '#d12771', '#0f9b9b', '#7a6447', '#5f6168'];
+// 20 colours far enough apart to tell lines apart; past 20 the same colours come back dashed
+const PALETTE = ['var(--acc)', 'var(--ink)', '#2f7fd1', '#2f8f4e', '#b4540a', '#8a3ffc', '#d12771', '#0f9b9b', '#7a6447', '#5f6168',
+  '#e6a800', '#6cc04a', '#c2185b', '#00838f', '#9e7cf0', '#ef6c00', '#1565c0', '#8d6e63', '#43a047', '#d81b60'];
+const DASHES = [null, '6 3', '2 3', '8 3 2 3'];
 
 // plot area inside each chart's SVG: the wheel zoom maps the pointer to a time with the same margins
 export const CHART_MARGIN = { l: 70, r: 14, t: 10, b: 24 };
@@ -8,6 +12,48 @@ export const CHART_MARGIN = { l: 70, r: 14, t: 10, b: 24 };
 export function seriesColor(i, first = null) {
   return i === 0 && first ? first : PALETTE[i % PALETTE.length];
 }
+
+export function seriesDash(i) {
+  return DASHES[Math.floor(i / PALETTE.length) % DASHES.length];
+}
+
+// Tooltip rows: numbers largest first (the busy core is never cut off), text in its own order; at most max shown,
+// the rest counted.
+export function tooltipRows(rows, max = 12) {
+  const num = rows.every(([, v]) => typeof v === 'number');
+  const sorted = num ? [...rows].sort((a, b) => b[1] - a[1]) : rows;
+  return { shown: sorted.slice(0, max), more: Math.max(0, sorted.length - max) };
+}
+
+// Split a series where no sample came for more than twice its usual interval: no sample, no line.
+export function splitGaps(points, factor = 2) {
+  if (points.length < 3) return points.length ? [points] : [];
+  const gaps = [];
+  for (let i = 1; i < points.length; i++) gaps.push(points[i][0] - points[i - 1][0]);
+  const usual = [...gaps].sort((a, b) => a - b)[gaps.length >> 1] || 1;
+  const out = [[points[0]]];
+  for (let i = 1; i < points.length; i++) {
+    if (points[i][0] - points[i - 1][0] > factor * usual) out.push([]);
+    out[out.length - 1].push(points[i]);
+  }
+  return out;
+}
+
+// Draw a dot on every sample when a series has few in view, so sparse data does not look continuous.
+export function showDots(inView) { return inView <= 100; }
+
+// Time-axis ticks on whole time steps, aligned to the display zone (offset: its UTC offset in seconds).
+const TIME_STEPS = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 3 * 3600, 6 * 3600, 12 * 3600,
+  86400, 2 * 86400, 7 * 86400, 14 * 86400, 30 * 86400];
+export function timeTicks(lo, hi, n, offset = 0) {
+  if (hi <= lo) return [lo];
+  const step = TIME_STEPS.find((s) => (hi - lo) / s <= n) || TIME_STEPS[TIME_STEPS.length - 1];
+  const out = [];
+  for (let v = Math.ceil((lo + offset) / step) * step - offset; v <= hi; v += step) out.push(v);
+  return out;
+}
+
+const zoneOffset = (t, tz) => (tz ? offsetAt(t, tz) : -new Date(t * 1000).getTimezoneOffset() * 60);
 
 function el(tag, attrs = {}, text) {
   const e = document.createElementNS(NS, tag);
@@ -40,11 +86,23 @@ export function fmtValue(v, unit) {
   return String(Math.round(v * 100) / 100);
 }
 
-export function fmtTime(t, span) {
-  const d = new Date(t * 1000);
+export function fmtTime(t, span, tz) {
+  const w = wallParts(t, tz);
   const p = (x) => String(x).padStart(2, '0');
-  const hm = `${p(d.getHours())}:${p(d.getMinutes())}`;
-  return span >= 86400 ? `${p(d.getDate())}/${p(d.getMonth() + 1)} ${hm}` : (span < 600 ? `${hm}:${p(d.getSeconds())}` : hm);
+  const hm = `${p(w.h)}:${p(w.mi)}`;
+  return span >= 86400 ? `${p(w.d)}/${p(w.mo)} ${hm}` : (span < 60 ? `${hm}:${p(w.s)}` : hm);
+}
+
+/** Series ordered by their highest number inside [start, end], largest first, each with .peak (null when it has
+ * none there); series with no numbers (text) keep their order, after the others. */
+export function byPeak(series, start, end) {
+  const withPeak = series.map((s, i) => {
+    let peak = null;
+    for (const [t, v] of s.points) if (t >= start && t <= end && typeof v === 'number' && (peak === null || v > peak)) peak = v;
+    return { s, i, peak };
+  });
+  return withPeak.sort((a, b) => (a.peak === null) - (b.peak === null) || (b.peak ?? 0) - (a.peak ?? 0) || a.i - b.i)
+    .map(({ s, peak }) => Object.assign(s, { peak }));
 }
 
 // The point closest in time to t; points are sorted by time.
@@ -74,12 +132,14 @@ export function drawChart(container, data, opts) {
   const { start, end } = opts;
   const span = Math.max(1, end - start);
   const X = (t) => M.l + ((t - start) / span) * iw;
-  const isText = data.kind === 'text' || opts.type === 'Marker' || opts.type === 'Scatter';
-  // time axis
-  const xt = niceTicks(start, end, Math.max(2, Math.floor(iw / 110)));
+  const isText = data.kind === 'text' || opts.type === 'Marker';
+  const scatter = opts.type === 'Scatter';
+  // time axis: whole time steps; seconds only when the step is under a minute
+  const xt = timeTicks(start, end, Math.max(2, Math.floor(iw / 110)), zoneOffset(start, opts.tz));
+  const tickSpan = xt.length > 1 ? xt[1] - xt[0] : span;
   for (const t of xt) {
     svg.append(el('line', { x1: X(t), x2: X(t), y1: M.t, y2: M.t + ih, class: 'grid' }));
-    svg.append(el('text', { x: X(t), y: H - 6, class: 'tick', 'text-anchor': 'middle' }, fmtTime(t, span)));
+    svg.append(el('text', { x: X(t), y: H - 6, class: 'tick', 'text-anchor': 'middle' }, fmtTime(t, span >= 86400 ? span : tickSpan, opts.tz)));
   }
   svg.append(el('line', { x1: M.l, x2: M.l + iw, y1: M.t + ih, y2: M.t + ih, class: 'axis' }));
   let Y = null;
@@ -101,9 +161,11 @@ export function drawChart(container, data, opts) {
   svg.append(clip);
   const plot = el('g', { 'clip-path': `url(#${clip.id})` });
   svg.append(plot);
+  const lines = new Map();      // series id -> its drawn elements, for the hover highlight
   data.series.forEach((s, i) => {
     const color = s.color || seriesColor(i, opts.color);   // a colour set by the caller (stable across filters) wins
     s.color = color;
+    const dash = s.dash !== undefined ? s.dash : seriesDash(i);
     if (isText) {
       const laneY = M.t + 10 + (i % Math.max(1, Math.floor(ih / 22))) * 22;
       for (const [t, v] of s.points) {
@@ -113,10 +175,18 @@ export function drawChart(container, data, opts) {
         plot.append(el('text', { x: X(t) + 6, y: laneY + 4, class: 'lbl' }, String(v)));
       }
     } else {
-      const pts = s.points.filter(([t]) => t >= start - span && t <= end + span);
+      const pts = s.points.filter(([t, v]) => t >= start - span && t <= end + span && typeof v === 'number');
       if (!pts.length) return;
-      plot.append(el('polyline', { points: pts.map(([t, v]) => `${X(t).toFixed(1)},${Y(v).toFixed(1)}`).join(' '), fill: 'none', stroke: color, 'stroke-width': 1.6 }));
-      if (pts.length < 60) for (const [t, v] of pts) plot.append(el('circle', { cx: X(t), cy: Y(v), r: 2, fill: color }));
+      const g = el('g', { class: 'series' });
+      if (!scatter) {
+        for (const seg of splitGaps(pts)) {
+          if (seg.length > 1) g.append(el('polyline', { points: seg.map(([t, v]) => `${X(t).toFixed(1)},${Y(v).toFixed(1)}`).join(' '), fill: 'none', stroke: color, 'stroke-width': 1.6, 'stroke-dasharray': dash }));
+        }
+      }
+      const inView = pts.filter(([t]) => t >= start && t <= end).length;
+      if (scatter || showDots(inView)) for (const [t, v] of pts) g.append(el('circle', { cx: X(t), cy: Y(v), r: scatter ? 3.5 : 2, fill: color }));
+      plot.append(g);
+      lines.set(s, g);
     }
   });
   // hover + drag-to-zoom
@@ -141,22 +211,33 @@ export function drawChart(container, data, opts) {
     }
     const t = tAt(x);
     const rows = [];
+    let near = null, nearDist = 12;      // the line under the pointer (within 12 px) is highlighted
     for (const s of data.series) {
       const best = nearest(s.points, t);
-      if (best && Math.abs(best[0] - t) <= span / 20) rows.push([s.id, best[1], s.color]);
+      if (best && Math.abs(best[0] - t) <= span / 20) {
+        rows.push([s.id, best[1], s.color]);
+        if (Y && typeof best[1] === 'number' && Math.abs(Y(best[1]) - e.offsetY) < nearDist) { near = s; nearDist = Math.abs(Y(best[1]) - e.offsetY); }
+      }
     }
+    for (const [s, g] of lines) g.setAttribute('class', near ? (s === near ? 'series hl' : 'series dim') : 'series');
     tip.replaceChildren();
-    const head = document.createElement('b'); head.textContent = fmtTime(Math.round(t), 0); tip.append(head);
-    for (const [id, v, color] of rows.slice(0, 12)) {
+    const head = document.createElement('b'); head.textContent = fmtTime(Math.round(t), 0, opts.tz); tip.append(head);
+    const { shown, more } = tooltipRows(rows, 12);
+    for (const [id, v, color] of shown) {
       const r = document.createElement('div');
       const sw = document.createElement('i'); sw.style.background = color;
       r.append(sw, document.createTextNode(`${id ? id + ': ' : ''}${typeof v === 'number' ? fmtValue(v, opts.unit) : v}`));
+      if (near && id === near.id) r.className = 'hl';
       tip.append(r);
     }
+    if (more) { const r = document.createElement('div'); r.className = 'muted'; r.textContent = `+${more} more`; tip.append(r); }
     tip.classList.toggle('hidden', !rows.length);
     tip.style.left = Math.min(W - 180, x + 12) + 'px';
   });
-  svg.addEventListener('pointerleave', () => { hair.setAttribute('visibility', 'hidden'); tip.classList.add('hidden'); });
+  svg.addEventListener('pointerleave', () => {
+    hair.setAttribute('visibility', 'hidden'); tip.classList.add('hidden');
+    for (const g of lines.values()) g.setAttribute('class', 'series');
+  });
   svg.addEventListener('pointerup', (e) => {
     if (dragFrom === null) return;
     const x = Math.max(M.l, Math.min(M.l + iw, e.offsetX));

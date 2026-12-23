@@ -42,7 +42,11 @@ def _line(text: str, key: str) -> str:
 
 
 def captured(date: str) -> datetime | None:
-    """General Info's Date (Mon Dec  7 10:50:44 IST 2026) as a datetime, None when it does not parse."""
+    """General Info's Date (Mon Dec  7 10:50:44 IST 2026), or a log collection's (2026-12-23 22:36:39), as a
+    datetime; None when it does not parse."""
+    iso = re.fullmatch(r"\s*(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\s*", date or "")
+    if iso:
+        return datetime.strptime(iso.group(1), "%Y-%m-%d %H:%M:%S")
     m = re.search(r"([A-Z][a-z]{2})\s+(\d{1,2})\s+(\d\d:\d\d:\d\d)\s+(?:\S+\s+)?(\d{4})", date or "")
     if not m:
         return None
