@@ -10,12 +10,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
+from . import nul
 from .config import Settings
 
 CHUNK = 1024 * 1024
 BANNER = b"Check Point Support Information"
 L1 = b"=" * 46
 RATIO_FLOOR = 64 * 1024  # don't judge the ratio of tiny files
+DISK_RESERVE = 1 << 30   # an unpack stops before the data disk has less than this free (NUL runs are not budgeted)
 
 
 class FormatError(Exception):
@@ -56,14 +58,23 @@ def _raw_tell(f) -> int:
         return 0
 
 
-def _gunzip(src: Path, dst: Path, max_ratio: int, progress: Callable[[float], None] | None = None) -> None:
+def _gunzip(src: Path, dst: Path, max_ratio: int, progress: Callable[[float], None] | None = None,
+            raw_cap: int | None = None) -> None:
+    """NUL runs do not count towards max_ratio (a NUL-padded debug log compresses far past it); raw_cap bounds
+    what is written whatever it holds (default: the free disk less DISK_RESERVE)."""
     compressed = max(src.stat().st_size, 1)
-    out = 0
+    if raw_cap is None:
+        raw_cap = shutil.disk_usage(dst.parent).free - DISK_RESERVE
+    out = raw = 0
     try:
         with gzip.open(src, "rb") as fi, open(dst, "wb") as fo:
             while chunk := fi.read(CHUNK):
                 fo.write(chunk)
-                out += len(chunk)
+                out += nul.counted(chunk)              # a NUL-padded log inside costs nothing
+                raw += len(chunk)
+                if raw > raw_cap:
+                    raise FormatError("Unpacking would fill the disk (less than 1 GB would be left free); "
+                                      "refusing to unpack.")
                 if progress:
                     progress(min(_raw_tell(fi) / compressed, 1.0))
                 if out > RATIO_FLOOR and out / compressed > max_ratio:

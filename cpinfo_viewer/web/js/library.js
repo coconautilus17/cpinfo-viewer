@@ -171,8 +171,23 @@ export function render(root, ctx) {
         const r = await api.upload(f, fields, (p) => { bar.style.width = (p * 100).toFixed(0) + '%'; label.textContent = `${f.name}: uploading ${Math.round(p * 100)}%`; });
         const who = r.joined ? `${f.name} (added to ${r.nickname || r.filename})` : f.name;
         bar.style.width = '0%';
-        followers.push(follow(r.id, who, label, bar));
-        added++;
+        if (r.bundle) {
+          // an archive of several machines: one entry per cpinfo in it, each followed on its own row
+          toast(`${f.name}: ${r.entries.length} ${r.entries.length === 1 ? 'entry' : 'entries'} created`);
+          r.entries.forEach((id, i) => {
+            let l = label, b = bar;
+            if (i) {
+              b = h('i');
+              l = h('span', { class: 'mono', style: { fontSize: '12px' } }, '');
+              progress.append(h('div', { class: 'row lib-progress-row' }, l, h('div', { class: 'progress' }, b)));
+            }
+            followers.push(follow(id, `${f.name} (${i + 1} of ${r.entries.length})`, l, b));
+          });
+          added += r.entries.length;
+        } else {
+          followers.push(follow(r.id, who, label, bar));
+          added++;
+        }
       } catch (e) { label.textContent = `${f.name}: ${e.message}`; toastError(`${f.name}: ${e.message}`, e.debug); failed = true; }
       await refresh();
     }

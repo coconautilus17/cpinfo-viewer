@@ -6,6 +6,9 @@ import { clampWin, zoomAt, panBy, toInput, fromInput, zoneChoices, zoneOf } from
 import { idFilter } from './idfilter.js';
 import { splitPane } from './split.js';
 import { tableLabel, columnLabel, sourceLabel } from './cpvnames.js';
+import { consoleView, cpvViewOf } from './cpvconsole.js';
+
+const viewNow = () => cpvViewOf(prefs.get().cpvView, document.documentElement.dataset.theme);
 
 // Explorer names: readable (the default) or the database's own, switched by a button and kept per browser
 const readableNames = () => prefs.get().cpvRawNames !== true;
@@ -15,7 +18,13 @@ const cName = (n) => (readableNames() ? columnLabel(n) : n);
 const SPLIT_HINT = /(^name$|_name$|name_of|^if_name|disk_path|device|^id$|_id$|cpu$|instance|vs_?id)/i;
 
 // state: { source, start, end, selected: [{key, name, table, axis_x, axis_y, identifier, type, color, only, hidden}] }
-export async function cpviewView(container, entryId, profile, state, onChange) {
+const HINT = {
+  charts: 'CPView history: presets and explorer on the left. Pick a time window at the top; on a chart drag to zoom, Ctrl+wheel to zoom, Shift+wheel to move in time, ⤢ for a close-up.',
+  console: 'CPView history as cpview -t shows it on this machine: its own menus and screens at one moment. Click the screen, then use CPView\'s keys (listed under it).',
+};
+
+// setHint(text): the line above the section, which says how to use the current view
+export async function cpviewView(container, entryId, profile, state, onChange, setHint = () => {}) {
   const root = h('div', { class: 'cpv' });
   container.append(root);
   root.append(h('div', { class: 'empty' }, 'Loading CPView history...'));
@@ -33,7 +42,7 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
   try { readonly = (await api.profile(profile)).readonly; } catch { /* treat as read-only */ }
   const side = h('div', { class: 'cpv-side' });
   const main = h('div', { class: 'cpv-main' });
-  const rangeLbl = h('span', { class: 'mono muted', style: { fontSize: '12px' } });
+  const rangeLbl = h('span', { class: 'mono muted cpv-range', style: { fontSize: '12px' } });
   const charts = h('div', { class: 'cpv-charts' });
   const handle = h('div', { class: 'splitter', 'aria-label': 'Resize series list' });
   clear(root).append(side, handle, main);
@@ -52,14 +61,27 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
     zoneChoice = zoneSel.value; localStorage.setItem(ZONE_KEY, zoneChoice);
     for (const c of allCards()) drawCard(c);
     for (const f of syncs) f();
+    con.redraw();
   };
+  const con = consoleView({ entryId, source: state.source, full, tz: () => tz(), state, onChange: () => onChange() });
+  const viewBtn = h('button', { class: 'btn small', type: 'button' });
+  const setView = (v, save) => {
+    if (save) prefs.set({ cpvView: v });
+    const isCon = v === 'console';
+    root.classList.toggle('con', isCon); setHint(HINT[isCon ? 'console' : 'charts']);          // the console takes the whole section: no series list, no time window
+    con.el.classList.toggle('hidden', !isCon);
+    viewBtn.textContent = isCon ? 'Chart view' : 'Console view';
+    viewBtn.title = isCon ? 'Chart the selected series over a time window' : 'CPView\'s own screens at one moment, as cpview -t shows them on the machine';
+    if (save) { renderAll(); if (isCon) con.focus(); }
+  };
+  viewBtn.onclick = () => setView(viewNow() === 'console' ? 'charts' : 'console', true);
   main.append(h('div', { class: 'row cpv-bar' },
     ov.sources.length > 1 ? (() => {
       const sel = h('select', { class: 'field', 'aria-label': 'CPView database' }, ov.sources.map((s) => new Option(sourceLabel(s), s, false, s === ov.source)));
-      sel.onchange = () => { state.source = sel.value; state.selected = []; onChange(); cleanup(); clear(container); cpviewView(container, entryId, profile, state, onChange); };
+      sel.onchange = () => { state.source = sel.value; state.selected = []; onChange(); cleanup(); clear(container); cpviewView(container, entryId, profile, state, onChange, setHint); };
       return sel;
     })() : h('span', { class: 'mono muted', style: { fontSize: '12px' } }, sourceLabel(ov.source)),
-    h('span', { style: { flex: 1 } }), rangeLbl, zoneSel), charts);
+    h('span', { style: { flex: 1 } }), viewBtn, rangeLbl, zoneSel), charts, con.el);
 
   // ---------- left: presets + explorer ----------
   function drawSide() {
@@ -379,7 +401,7 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
       h('span', { class: 'mono muted', style: { fontSize: '11px' } }, `${s.table}.${s.axis_y}${s.identifier ? ' by ' + s.identifier : ''}`),
       big ? null : h('button', { class: 'btn small', type: 'button', title: 'Close-up: a large view of this chart', 'aria-label': 'Close-up', onclick: () => openCloseup(s) }, '⤢'),
       big ? null : h('button', { class: 'btn small', type: 'button', 'aria-label': 'Remove chart', onclick: () => {
-        state.selected = state.selected.filter((x) => x.key !== s.key); onChange(); renderCards(); drawSide();
+        state.selected = state.selected.filter((x) => x.key !== s.key); onChange(); renderAll(); drawSide();
       } }, '×')));
     card.el = h('div', { class: 'chart-card' + (big ? ' big' : '') }, head, filterBox, box, legend);
     card.el._card = card;
@@ -491,7 +513,9 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
     else if (e.key === '+' || e.key === '=' || e.key === '-') { const [s, en] = win(); setWin(zoomAt([s, en], full, (s + en) / 2, e.key === '-' ? 2 : 0.5)); }
   };
   window.addEventListener('keydown', onKey);
-  const drawCharts = renderCards;
+  // the charts are drawn (and fetched when scrolled into view) only in the chart view
+  function renderAll() { if (viewNow() === 'console') con.refresh(); else renderCards(); }
+  const drawCharts = renderAll;
 
   const pc = controls();
   main.insertBefore(pc.el, charts);
@@ -499,7 +523,8 @@ export async function cpviewView(container, entryId, profile, state, onChange) {
   for (const f of syncs) f();
   if (!readonly) await loadOrder();
   drawSide();
-  renderCards();
+  setView(viewNow(), false);
+  renderAll();
   let lastW = charts.clientWidth;
   const ro = new ResizeObserver(debounce(() => {   // refetch on width changes only (height changes are ours)
     if (Math.abs(charts.clientWidth - lastW) > 4) { lastW = charts.clientWidth; for (const c of cards.values()) drawCard(c); fetchSoon(); }

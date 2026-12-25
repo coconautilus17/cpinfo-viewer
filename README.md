@@ -21,10 +21,24 @@ on a lab machine or your own computer, so it works the same from Windows, macOS 
   opens in a large close-up. Charts with many cores load quickly: they share a point budget and load as you scroll.
   Times are shown in the machine's time zone by default, or yours, or UTC.
 - **Logs history**: time series and events read from the logs in an entry (sar, API calls, Java heap, process
-  restarts, syslog, policy installs, failovers, postgres, CPU spikes, health check charts), charted in the same
-  CPView history page.
+  restarts, syslog, policy installs, failovers, postgres, CPU spikes, health check charts, and from a SmartEvent
+  collection Solr, log queries, SmartView SQL, RFL errors, blocked handlers, indexer and Log Exporter rates),
+  charted in the same CPView history page.
+- **Console view** of CPView history: CPView's own screen as `cpview -t` shows it, with the machine's own menus
+  (gateway, management, log server, MDS and so on), moved through with CPView's keys or the mouse and stepped
+  through time a minute or an hour at a time. The default in the Console theme, one click away in the others.
 - **Performance**: one page that sums up acceleration, CoreXL, connections, licenses, identity sources and (on a
-  management) cpm_doctor and health check results, each line linked to the section it came from.
+  management) cpm_doctor and health check results, each line linked to the section it came from. Below them,
+  snapshots: CPView's own screen (`cpview -p`), vmstat, top threads, the slowest cpm_doctor tests and the
+  SmartEvent diagnostics.
+- **CloudGuard**: the CloudGuard Controller (`cgcontroller_info`, or `cloud_proxy.elg` in a cpinfo) as one page per
+  data center: its status, failures and since when, the reasons, the errors, and when it recovered. Every data center
+  object with what identifies it, its errors by type and its own log report, plus identifiers only the log mentions
+  (security groups, interfaces, VPCs, Azure and GCP resources). Every `cloud_proxy.elg.N.gz` rotation is read once
+  while the upload is indexed (about 5 minutes for 10GB of log); an upload indexed by an older version does this the
+  first time its CloudGuard tab opens, with a note saying how long it should take.
+- **Several machines in one upload**: a zip (or a tar with folders) holding a cpinfo per machine becomes one
+  entry per machine, each with the files from its own folder or of its own host.
 - **Support Data Collector**: `cpdata_collector` archives (from any Check Point machine) upload like a cpinfo.
 - **Objects and policy**: object tables from `objects_5_0.C` with references in both directions,
   legacy rulebases, and a duplicate IP address check.
@@ -120,6 +134,9 @@ on their own.
   console (`docker logs`) and in `actions.log` in the data folder, failures with the reason. **Action log** in the
   Library shows it. Lines carry entry ids, never file or host names; **Debug mode** there (or `CPV_DEBUG=1`) makes
   failures verbose: the file name, where the error was raised and the full traceback.
+- **CloudGuard build log**: each time a CloudGuard log is read, `cloudguard_builds.jsonl` in the data folder gets one
+  line: how many bytes, files, lines and objects, how long it took, the estimate it was given and the CPU count. No
+  entry, host, object or file names, so it can be shared as it is; the estimates use the speed of its recent builds.
 - The look (Theme, Colours, Day/Night) is per browser and changes only the layout, never the data.
 
 ### Viewer
@@ -314,6 +331,10 @@ browse, search (one cpinfo or all of them, including regular expressions), gener
 policy, categories and profiles. The guide with examples is [docs/api.md](docs/api.md); the **API** tab in the
 app lists every endpoint of the running server, `/api/docs` lets you try calls, and `/api/openapi.json` is the
 machine-readable description.
+
+What the viewer reads from each Check Point collection script (cpinfo, cpdata_collector, HCP, SmartEventCollectLogs,
+cpm_doctor, mgmt_debug, cgcontroller_info and others), and what is not covered yet:
+[docs/developer/collection-scripts.md](docs/developer/collection-scripts.md).
 
 ## Settings
 

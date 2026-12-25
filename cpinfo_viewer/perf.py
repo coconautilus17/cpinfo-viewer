@@ -11,6 +11,7 @@ import re
 from datetime import datetime, timedelta
 from typing import Callable, Iterable
 
+from . import hcp
 from .rules import perf as T
 
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -29,6 +30,13 @@ SOURCES: dict[str, list[str]] = {
     "cpmdoc": [r"cpm_doctor_json_report[^/]*\.json$"],
     "hcp_report": [r"/results/sample\.js$"],
     "hcp_text": [r"^(/usr/bin/)?hcp -r all$"],
+    "skyline": [r"(^|/)cpview -p$"],
+    "vmstat": [r"^(/commands/)?vmstat[ _]1[ _]10$"],
+    "top": [r"^(/commands/)?top[ _]-b[ _]-n[ _]\d+([ _]-H)?$"],
+    "cpmdoc_elg": [r"(^|/)cpm_doctor\.elg$"],
+    "cpview_conf": [r"(^|/)conf/cpview_conf\.xml$", r"(^|/)cpview_conf\.xml$"],
+    "sme_short": [r"(^|/)short_diag_report\.txt$"],
+    "sme_env": [r"(^|/)env_test_output\.txt$"],
 }
 
 
@@ -303,33 +311,27 @@ def _mgmt(f: Finder, facts: dict) -> list[dict]:
 
 def rows(f: Finder, facts: dict) -> list[dict]:
     """The Performance rows: {group, label, value, status (ok, info, warn, bad), source (section id)}."""
-    return _acceleration(f) + _corexl(f) + _firewall(f) + _licenses(f, facts) + _identity(f) + _mgmt(f, facts)
+    return _acceleration(f) + _corexl(f) + _firewall(f) + _licenses(f, facts) + _identity(f) + _mgmt(f, facts) + _sme_rows(f)
 
 
 # ---------------------------------------------------------------- check results
-def _strings(items) -> list[str]:
-    return [str(x.get("value")) for x in items or [] if isinstance(x, dict) and x.get("type") == "string" and x.get("value")]
-
-
 def _hcp_report(f: Finder) -> list[dict]:
     got = f.find("hcp_report")
     if not got:
         return []
     sid, text = got
-    t = "\n".join(text)
-    try:
-        d = json.loads(t[t.index("{"): t.rindex("}") + 1])
-    except ValueError:
+    d = hcp.parse("\n".join(text))
+    if d is None:
         return []
     meta = d.get("applicable-tests") or {}
     out = []
     for m in d.get("members") or []:
-        for r in m.get("tests-results") or []:
+        for r in (m.get("tests-results") or []) + (m.get("hardening-results") or []):
             info = meta.get(r.get("id"), {})
             res = RESULT.get(str((r.get("status") or {}).get("test", "")).upper(), "info")
             fix = next((s for fnd in r.get("findings") or [] for sol in fnd.get("suggested-solutions") or []
-                        for s in _strings(sol)), "")
-            summary = " ".join(_strings(r.get("summary")))
+                        for s in hcp.strings(sol)), "")
+            summary = " ".join(hcp.strings(r.get("summary")))
             out.append({"tool": "Health check", "test": info.get("name") or r.get("id", ""), "result": res,
                         "summary": "" if summary == "Test Passed" else summary, "fix": fix, "details": [],
                         "sk": list(dict.fromkeys(re.findall(r"\bsk\d+\b", " ".join((info.get("description", ""), summary, fix))))),
@@ -372,6 +374,176 @@ def checks(f: Finder, facts: dict) -> list[dict]:
     return sorted(out, key=lambda c: (RANK.get(c["result"], 2), tool.get(c["tool"], 2)))
 
 
+# ---------------------------------------------------------------- snapshots: one moment's values
+SNAP = "CPView now"
+
+
+def _snap(title: str, kind: str, columns: list, rows: list, sid: int, note: str = "", group: str = SNAP) -> dict:
+    return {"title": title, "kind": kind, "columns": columns, "rows": rows, "source": sid, "note": note, "group": group}
+
+
+def _skyline(f: Finder) -> list[dict]:
+    """cpview -p (CPView's Skyline JSON, one record per stat): a table of values per CPView area, and each table
+    stat as its own table (the JSON holds tables column by column)."""
+    got = f.find("skyline")
+    if not got:
+        return []
+    sid, text = got
+    body = "\n".join(text)
+    try:
+        data = json.loads(body[body.index("{"):])["data"]
+    except (ValueError, KeyError, TypeError):
+        return []
+    scalars: dict[str, list] = {}
+    tables = []
+    for st in data if isinstance(data, list) else []:
+        recs = st.get("records") or []
+        parts = str(st.get("stat-id", "")).split(".")
+        if not recs or len(parts) < 3:
+            continue
+        area, name, value = parts[1], ".".join(parts[2:]), recs[-1].get("value")
+        if st.get("table-columns") and isinstance(value, list):
+            cols = [str(c.get("column-stat-id", "")).split(".")[-1] for c in st["table-columns"]]
+            rows = [list(r) for r in zip(*value)] if value and all(isinstance(c, list) for c in value) else []
+            tables.append(_snap(f"CPView: {area} {name}", "table", cols, rows, sid))
+        elif not isinstance(value, (list, dict)):
+            scalars.setdefault(area, []).append([name, value])
+    return [_snap(f"CPView: {a}", "table", ["Stat", "Value"], r, sid) for a, r in scalars.items()] + tables
+
+
+def _num_or(s: str):
+    try:
+        return int(s)
+    except ValueError:
+        try:
+            return float(s)
+        except ValueError:
+            return s
+
+
+def _vmstat_rows(text: list[str]) -> tuple[list[str], list[list]] | None:
+    """vmstat output: (header, sample rows), the first block only."""
+    hi = next((i for i, x in enumerate(text) if re.match(r"\s*r\s+b\s+swpd", x)), None)
+    if hi is None:
+        return None
+    head = text[hi].split()
+    rows = []
+    for x in text[hi + 1:]:
+        if not re.match(r"\s*\d+(\s+\d+){%d}\s*$" % (len(head) - 1), x):
+            break
+        rows.append([_num_or(c) for c in x.split()])
+    return (head, rows) if rows else None
+
+
+def _vmstat(f: Finder) -> list[dict]:
+    got = f.find("vmstat")
+    if not got or not (v := _vmstat_rows(got[1])):
+        return []
+    return [_snap("vmstat (1 s samples)", "table", v[0], v[1], got[0], group="System now")]
+
+
+def _sme_short(f: Finder) -> tuple[int, list[list[str]]] | None:
+    """short_diag_report.txt (SmartEventCollectLogs' sme-diag): [part, key, value] per "key : value" line."""
+    got = f.find("sme_short")
+    if not got:
+        return None
+    sid, text = got
+    rows, part = [], ""
+    for x in text:
+        if re.match(r"^\S[^:]*:\s*$", x):
+            part = x.strip().rstrip(":")
+        elif (m := re.match(r"^\t+([^|:\t][^:]*?)\s*:\s*(?!:)(\S.*?)\s*$", x)) and part:
+            rows.append([part, m.group(1).strip(), m.group(2)])
+    return (sid, rows) if rows else None
+
+
+def _sme_snaps(f: Finder) -> list[dict]:
+    out = []
+    if (got := _sme_short(f)):
+        out.append(_snap("SmartEvent short diagnostics", "table", ["Part", "Item", "Value"], got[1], got[0], group="SmartEvent"))
+    if (env := f.find("sme_env")):
+        sid, text = env
+        up = next((text[i + 1].strip() for i, x in enumerate(text[:-1]) if x.strip() == "uptime"), "")
+        fi = next((i for i, x in enumerate(text) if x.strip() == "free -m"), None)
+        if fi is not None and fi + 1 < len(text):
+            head = [""] + text[fi + 1].split()
+            rows = [[_num_or(c) for c in x.split()] for x in text[fi + 2:fi + 4] if re.match(r"^\w+:", x)]
+            if rows:
+                out.append(_snap("SmartEvent env test: free -m", "table", head, rows, sid, up, "SmartEvent"))
+        if (v := _vmstat_rows(text)):
+            out.append(_snap("SmartEvent env test: vmstat (2 s samples)", "table", v[0], v[1], sid, group="SmartEvent"))
+    return out
+
+
+def _sme_rows(f: Finder) -> list[dict]:
+    got = _sme_short(f)
+    if not got:
+        return []
+    sid, rows = got
+    d = {(p, k): v for p, k, v in rows}
+    log, idx = d.get(("Current Logging Rates", "Logging Rate/sec")), d.get(("Current Logging Rates", "Indexing Rate/sec"))
+    out = []
+    if log is not None:
+        out.append(_row("SmartEvent", "Logging rate", f"{log} logs/s" + (f", indexing {idx}/s" if idx is not None else ""), "info", sid))
+    sizing = d.get(("Sizing status", "Sizing")) or next((v for (p, k), v in d.items() if p == "Sizing status"), None)
+    if sizing:
+        out.append(_row("SmartEvent", "Sizing", sizing, "info", sid))
+    return out
+
+
+def _top(f: Finder, limit: int = 25) -> list[dict]:
+    """top -b -n N: the last round's busiest threads (any %CPU above 0), with that round's header as the note."""
+    got = f.find("top")
+    if not got:
+        return []
+    sid, text = got
+    starts = [i for i, x in enumerate(text) if x.startswith("top - ")]
+    if not starts:
+        return []
+    last = text[starts[-1]:]
+    hi = next((i for i, x in enumerate(last) if re.match(r"\s*PID\s+USER", x)), None)
+    if hi is None:
+        return []
+    head = last[hi].split()
+    cpu = head.index("%CPU") if "%CPU" in head else None
+    rows = []
+    for x in last[hi + 1:]:
+        c = x.split(None, len(head) - 1)
+        if len(c) == len(head) and c[0].isdigit():
+            rows.append([_num_or(v) for v in c])
+    if cpu is not None:
+        rows = sorted((r for r in rows if isinstance(r[cpu], (int, float)) and r[cpu] > 0), key=lambda r: -r[cpu])
+    note = "\n".join(x for x in last[:hi] if x.strip())
+    return [_snap("top: busiest threads", "table", head, rows[:limit], sid, note, "System now")] if rows else []
+
+
+TOOK = re.compile(r"Finished running: (.+?)\s*$")
+
+
+def _cpmdoc_times(f: Finder, limit: int = 25) -> list[dict]:
+    """cpm_doctor.elg: "Finished running: <test>" then " Took: <ms>": the slowest tests, as bars."""
+    got = f.find("cpmdoc_elg")
+    if not got:
+        return []
+    sid, text = got
+    took: dict[str, int] = {}
+    name = None
+    for x in text:
+        if (m := TOOK.search(x)):
+            name = m.group(1)
+        elif name and (m := re.match(r"\s*Took:\s*(\d+)", x)):
+            took[name] = max(took.get(name, 0), int(m.group(1)))
+            name = None
+    rows = sorted(([k, v] for k, v in took.items()), key=lambda r: -r[1])[:limit]
+    note = f"{len(took)} tests, {sum(took.values()) / 1000:.1f} s in all (they run in parallel)"
+    return [_snap("cpm_doctor: slowest tests (ms)", "bars", ["Test", "ms"], rows, sid, note, "Management server")] if rows else []
+
+
+def snapshots(f: Finder) -> list[dict]:
+    """One moment's values, as tables and bars ({title, kind: table|bars, columns, rows, source, note, group})."""
+    return _cpmdoc_times(f) + _sme_snaps(f) + _vmstat(f) + _top(f) + _skyline(f)       # the long CPView list last
+
+
 def summary(idx, facts: dict) -> dict:
     f = Finder.from_index(idx)
-    return {"rows": rows(f, facts), "checks": checks(f, facts)}
+    return {"rows": rows(f, facts), "checks": checks(f, facts), "snapshots": snapshots(f)}

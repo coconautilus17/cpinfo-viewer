@@ -295,10 +295,28 @@ order to set.
 Identity Awareness from the upload's command output (cpinfo or cpdata_collector names), and on a management server
 the cpm_doctor JSON report. `checks` lists the health check and cpm_doctor results, errors and warnings first. Every
 row and check carries `source`, the section to read with `/sections/{sid}/lines`. Rows whose command is not in the
-upload are left out.
+upload are left out. `snapshots` holds one moment's values as tables and bars (`title`, `kind` table or bars,
+`columns`, `rows`, `source`, `note`, `group`): cpview -p per CPView area, vmstat, top's busiest threads and
+cpm_doctor's slowest tests.
 
 ```bash
 curl -s 'http://<server>:4434/api/entries/<eid>/perf-summary' | jq '.rows[] | select(.status != "ok")'
+```
+
+## Workflow: CloudGuard Controller
+
+`GET /api/entries/{eid}/cloudguard` reads `cpstat vsec` (the state of each data center now) and every
+`cloud_proxy.elg` in the upload (the history: mapping runs that finished or failed, why, since when, and the
+scanner's own errors). `available` is false when the upload has neither. Times are the machine's local time.
+Every rotation (`cloud_proxy.elg.N.gz`, a controller collection keeps about 100) is read once while the entry is
+indexed, into `cloudguard.db` in the entry folder, so these calls answer at once whatever the log's size. An entry
+indexed before that reads its log in the background on the first call: until it is done, `/cloudguard` and
+`/cloudguard/objects` answer `{"available": false, "building": {"bytes", "files", "progress", "started",
+"estimate_s", "estimate", "remaining"}}` (poll them). Each build adds a line to `cloudguard_builds.jsonl` in the data
+folder (sizes, seconds, the estimate given; no names).
+
+```bash
+curl -s 'http://<server>:4434/api/entries/<eid>/cloudguard' | jq '.datacenters[] | select(.health == "bad") | {name, status, failing_since, reasons}'
 ```
 
 ## Workflow: topology
@@ -580,6 +598,9 @@ The API tab and `/api/docs` describe each parameter and body; this list is the m
 | `GET /api/entries/{eid}/cpview` | Databases, time range, presets |
 | `GET /api/entries/{eid}/cpview/schema` | Tables and columns |
 | `GET /api/entries/{eid}/cpview/series` | Points for one chart |
+| `GET /api/entries/{eid}/cpview/moment` | Console view: `tables` (comma separated) at `t` (Unix seconds): `at` (the last sample at or before t), `prev`, `next`, and per table `name`, `at`, `columns`, `rows` (enum values resolved) |
+| `GET /api/entries/{eid}/cpview/screens` | CPView's menu as the machine shows it, from the entry's `cpview_conf.xml` (`from: cpview_conf.xml`), pruned by machine type (`flags`) and the database: `menus` of `{name, children}` and `{name, view}`. Without the file (`from: tables`) every table is a screen, under menus named by its first word |
+| `GET /api/entries/{eid}/cpview/screen` | One screen (`view` from cpview/screens) at `t` (Unix seconds): `at`, `prev`, `next`, `blocks` of `{heading, items}`; an item is `{kind: stat, name, value, hot}` or `{kind: table, columns, rows}` of `{text, hot}` cells, values formatted as CPView prints them; `epoch` marks a time for the browser to show in its zone |
 
 ### Objects & policy
 
@@ -593,6 +614,9 @@ The API tab and `/api/docs` describe each parameter and body; this list is the m
 | `GET /api/entries/{eid}/topology` | Topology map: machines, links and SIC findings (`available: false` when none); `?domain=<server>` for one domain of an MDS collection |
 | `GET /api/entries/{eid}/sections/{sid}/render` | An `.html` section as a page for a sandboxed frame (its inline script and styles only, no same-origin, links open in a new tab); 404 for other sections |
 | `GET /api/entries/{eid}/perf-summary` | Performance tab: `rows` (`group`, `label`, `value`, `status` ok, info, warn or bad, `source` section id) read from the command output, and `checks` (health check and cpm_doctor results, errors first) |
+| `GET /api/entries/{eid}/cloudguard` | CloudGuard tab: `controller` (status, counts, starts), `datacenters` (`name`, `type`, `url`, `status`, `since`, `health` ok, bad or unknown, `failures`, `first_failure`, `last_failure`, `last_success`, `failing_since`, `recovered_after`, `reasons`, `errors`, `timeline`), `gateways`, `sources` |
+| `GET /api/entries/{eid}/cloudguard/objects` | CloudGuard data center objects from cmsDump.C, cloudShadowObjectsDump.C, DataCenterQueryObjectsDump.C and CloudApplication.C: per object `key`, `kind` (datacenter, imported, query, application), `name`, `uid`, `type`, `datacenter`, `cloud_id`, `ips`, `props`, `ids` (UIDs, feed IDs, AWS, Azure, GCP and vCenter IDs), `children`, and from cloud_proxy.elg `appearances`, `errors`, `warnings`, `first_seen`, `last_seen`, `last_problem`, `error_types` (`text`, `problem`, `count`, `first`, `last`), `log_ids` (identifiers only the log mentions: `label`, `value`, `count`, `first`, `last`, `how` named or thread; from lines naming just this object, or for a data center its scanner's lines naming no object; at most 5000, `log_ids_more` counts the rest). Secrets are never returned; `available` false when there is nothing to read |
+| `GET /api/entries/{eid}/cloudguard/log` | One object's lines in cloud_proxy.elg (`object` = its `key`), oldest first: the newest `limit` (default 2000, at most 5000) matching `problem` (error, warning, problems), `type` (an error type), `how` (named, thread) and `q` (every word, any case, in the line or its trace). Every problem line is kept, of the others the newest 20000. `total` counts all its lines. Each line: `time`, `level`, `logger`, `thread`, `text`, `detail` (its trace), `problem` (error, warning or null), `type`, `how` (named, or thread: its data center's scanner), `sid` and `line` (from 1) to open it |
 
 ### Profiles
 

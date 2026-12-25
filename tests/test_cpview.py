@@ -151,3 +151,34 @@ def test_text_series_every_point_when_asked(db):
     every = cpview.series(db, "UM_STAT_UM_SYSTEM", "cluster_status", changes_only=False)
     assert len(changes["series"][0]["points"]) == 2
     assert len(every["series"][0]["points"]) == 120
+
+
+# ---------------------------------------------------------------- console view: every column of a table at one moment
+def test_moment_rows_at_the_sample_with_enums_resolved(db):
+    m = cpview.moment(db, ["UM_STAT_UM_DISK_UM_DISK_TABLE", "UM_STAT_UM_SYSTEM"], T0 + 10 * 60)
+    assert m["at"] == T0 + 10 * 60 and m["prev"] == T0 + 9 * 60 and m["next"] == T0 + 11 * 60
+    disk, system = m["tables"]
+    assert disk["columns"] == ["disk_path", "disk_total", "disk_used"] and disk["at"] == T0 + 600
+    assert [r[0] for r in disk["rows"]] == ["/", "/var/log"]
+    assert system["rows"][0][0] == "Active" and system["rows"][0][1] == "0 days, 00:10:00"
+
+
+def test_moment_between_samples_takes_the_one_before_and_clamps_at_the_ends(db):
+    m = cpview.moment(db, ["UM_STAT_UM_MEMORY"], T0 + 10 * 60 + 59)
+    assert m["at"] == T0 + 600 and m["tables"][0]["at"] == T0 + 600
+    first = cpview.moment(db, ["UM_STAT_UM_MEMORY"], T0 - 3600)
+    assert first["at"] == T0 and first["prev"] is None
+    last = cpview.moment(db, ["UM_STAT_UM_MEMORY"], T0 + 10**6)
+    assert last["at"] == T0 + 119 * 60 and last["next"] is None
+
+
+def test_moment_a_table_without_that_sample_says_when_its_rows_are_from(tmp_path):
+    import sqlite3
+    p = make_cpview(tmp_path / "gap.db")
+    con = sqlite3.connect(p)
+    con.execute("delete from UM_STAT_UM_MEMORY where Timestamp = ?", (T0 + 300,))
+    con.commit(); con.close()
+    m = cpview.moment(p, ["UM_STAT_UM_MEMORY", "UM_STAT_UM_SYSTEM"], T0 + 300)
+    assert m["at"] == T0 + 300 and [x["at"] for x in m["tables"]] == [T0 + 240, T0 + 300]
+    with pytest.raises(KeyError):
+        cpview.moment(p, ["no_such_table"], T0)

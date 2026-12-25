@@ -12,11 +12,11 @@ import zlib
 from pathlib import Path
 
 from . import logsources
+from . import nul
 from .formats import CHUNK, RATIO_FLOOR, FormatError, _safe_member_path
 
 FILE_MARK = b"-" * 66          # the parser's embedded-file marker
 SECTION_MARK = b"=" * 46       # the parser's level-1 section marker
-BINARY_PEEK = 8192
 DOMAINS = "domains"
 VS_LEAN = "vslean"            # <entry>/attached/vslean/vs/<id>/{cmd,files}: cpinfo_collect.sh's per-VS files
 DOMAINS_TITLE = "Domain files collected by cpinfo_collect.sh"
@@ -28,9 +28,7 @@ PART_KEYS = ("nickname", "case_number", "note")
 DETACHED = ".vsx-detached"      # in an entry folder: a VS taken out of its box, never joined back on its own
 
 
-def _is_binary(p: Path) -> bool:
-    with open(p, "rb") as f:
-        return b"\x00" in f.read(BINARY_PEEK)
+_is_binary = nul.is_binary   # one binary test for every source
 
 
 class _NotArchive(FormatError):
@@ -58,13 +56,13 @@ def unpack(archive: Path, dest: Path, max_ratio: int, _budget: list[int] | None 
                     continue
                 dst = dest.joinpath(*rel.parts)
                 dst.parent.mkdir(parents=True, exist_ok=True)
+                def spend(n: int) -> None:
+                    budget[1] += n
+                    if budget[1] > RATIO_FLOOR and budget[1] > budget[0]:
+                        raise FormatError(f"Unpacked size exceeds {max_ratio}x the archive (ratio limit); "
+                                          "refusing to unpack.")
                 with open(dst, "wb") as fo:
-                    while chunk := fi.read(CHUNK):
-                        fo.write(chunk)
-                        budget[1] += len(chunk)
-                        if budget[1] > RATIO_FLOOR and budget[1] > budget[0]:
-                            raise FormatError(f"Unpacked size exceeds {max_ratio}x the archive (ratio limit); "
-                                              "refusing to unpack.")
+                    nul.copy(fi, fo, CHUNK, spend)
                 if not nested and rel.name.endswith(NESTED):
                     inner = dst.with_name(dst.name + ".d")
                     try:

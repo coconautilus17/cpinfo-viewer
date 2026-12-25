@@ -57,6 +57,24 @@
     <series name="Slow statements (ms)" table="pg_slow" axis_x="Timestamp" axis_y="ms" type="Scatter" />
     <series name="Checkpoint time (s)" table="pg_checkpoint" axis_x="Timestamp" axis_y="total_s" type="Scatter" />
   </category>
+  <category name="Logs history: SmartEvent and log server">
+    <series name="Solr requests per minute" table="solr_requests" axis_x="Timestamp" axis_y="count" identifier="series" type="Line" />
+    <series name="Solr slowest QTime (ms)" table="solr_requests" axis_x="Timestamp" axis_y="qtime_max" identifier="series" type="Scatter" />
+    <series name="Solr failed requests" table="solr_requests" axis_x="Timestamp" axis_y="errors" identifier="series" type="Scatter" />
+    <series name="Log queries: total time (ms)" table="rfl_queries" axis_x="Timestamp" axis_y="total_ms" identifier="client" type="Scatter" />
+    <series name="Log queries: Solr time (ms)" table="rfl_queries" axis_x="Timestamp" axis_y="solr_ms" identifier="client" type="Scatter" />
+    <series name="SmartView SQL queries per minute" table="smartview_sql" axis_x="Timestamp" axis_y="count" type="Line" />
+    <series name="SmartView slowest SQL query (ms)" table="smartview_sql" axis_x="Timestamp" axis_y="ms_max" type="Scatter" />
+    <series name="Indexer read rate (current)" table="indexer_rate" axis_x="Timestamp" axis_y="current" identifier="log" type="Line" />
+    <series name="Indexer read rate (average)" table="indexer_rate" axis_x="Timestamp" axis_y="avg" identifier="log" type="Line" />
+    <series name="Log Exporter rate (logs/s)" table="exporter_rate" axis_x="Timestamp" axis_y="logs_s" identifier="exporter" type="Line" />
+    <series name="Log Exporter rate (bytes/s)" table="exporter_rate" axis_x="Timestamp" axis_y="bytes_s" identifier="exporter" type="Line" />
+  </category>
+  <category name="Logs history: cloud lookups (RAD)">
+    <series name="RAD flow duration (s)" table="rad_flows" axis_x="Timestamp" axis_y="duration_s" identifier="service" type="Scatter" />
+    <series name="RAD failed flows" table="rad_flows" axis_x="Timestamp" axis_y="error" identifier="service" type="Scatter" />
+    <series name="RAD active flows" table="rad_flows" axis_x="Timestamp" axis_y="active" identifier="service" type="Line" />
+  </category>
   <category name="Logs history: events">
     <series name="Events by source" table="events" axis_x="Timestamp" axis_y="kind" identifier="source" type="Marker" />
     <series name="Events per hour by source" table="events_per_hour" axis_x="Timestamp" axis_y="n" identifier="source" type="Scatter" />

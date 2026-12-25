@@ -1,4 +1,5 @@
 import io
+import json
 import time
 import zipfile
 from pathlib import Path
@@ -905,3 +906,73 @@ def test_names_with_a_slash_can_be_read_saved_and_deleted(client):
     assert client.put("/api/profiles/global/cpview/Disk%20I%2FO", json=sec).status_code == 200
     assert client.get("/api/profiles/global/cpview/Disk%20I%2FO").json()["section"]["name"] == "Disk I/O"
     assert client.delete("/api/profiles/global/cpview/Disk%20I%2FO").status_code == 200
+
+
+def test_cpview_screens_from_the_cpinfo_conf(client, modern_info, tmp_path):
+    from tests.test_cpvlayout import CONF
+    info = tmp_path / "conf.info"
+    info.write_text(modern_info.read_text() + "\n------------------------------------------------------------------\n"
+                    "/opt/CPshrd-R82/conf/cpview_conf.xml\n------------------------------------------------------------------\n"
+                    + CONF + "\n")
+    t, _gz = _tar_with_cpview(tmp_path, info)
+    e = _upload(client, t)
+    lay = client.get(f"/api/entries/{e['id']}/cpview/screens").json()
+    assert lay["from"] == "cpview_conf.xml" and lay["menus"][0] == {"name": "Overview", "view": "TOP-Overview"}
+    s = client.get(f"/api/entries/{e['id']}/cpview/screen", params={"view": "TOP-Overview", "t": 0}).json()
+    assert s["blocks"][0]["heading"] == "CPU:" and s["prev"] is None
+    assert client.get(f"/api/entries/{e['id']}/cpview/screen", params={"view": "nope", "t": 0}).status_code == 404
+
+
+def test_cpview_screens_without_a_conf_list_the_tables(client, tmp_path):
+    import sys as _sys
+    _sys.path.insert(0, str(Path(__file__).parent / "fixtures"))
+    from make_cpview import make_cpview_gz
+    e = _upload(client, make_cpview_gz(tmp_path / "x_CPViewDB.dat.gz"))
+    lay = client.get(f"/api/entries/{e['id']}/cpview/screens").json()
+    assert lay["from"] == "tables" and any(m["name"] == "UM" for m in lay["menus"])
+    s = client.get(f"/api/entries/{e['id']}/cpview/screen", params={"view": "table:UM_STAT_UM_MEMORY", "t": 0}).json()
+    assert s["blocks"][0]["heading"] == "UM_STAT_UM_MEMORY"
+
+
+def test_cloudguard_objects_and_an_objects_log(client, modern_info, tmp_path):
+    from tests.test_cgobjects import CMS, PROXY, SHADOW
+    info = tmp_path / "cg.info"
+    info.write_text(modern_info.read_text() + "\n" + CMS + "\n" + SHADOW + "\n" + PROXY)
+    e = _upload(client, info)
+    r = client.get(f"/api/entries/{e['id']}/cloudguard/objects").json()
+    assert r["available"] and r["counts"] == {"datacenter": 6, "imported": 4}
+    web = next(o for o in r["objects"] if o["name"] == "DC web-tier")
+    assert web["appearances"] == 3 and web["errors"] == 1
+    log = client.get(f"/api/entries/{e['id']}/cloudguard/log", params={"object": web["key"]}).json()
+    assert log["total"] == 3 and log["lines"][1]["level"] == "ERROR" and log["lines"][1]["detail"]
+    sec = client.get(f"/api/entries/{e['id']}/sections/{log['lines'][1]['sid']}/lines",
+                     params={"start": log["lines"][1]["line"], "count": 1}).json()
+    assert "Failed to get object by id" in sec["lines"][0]
+    assert client.get(f"/api/entries/{e['id']}/cloudguard/log", params={"object": "nope"}).status_code == 404
+
+
+def test_cloudguard_first_open_builds_in_the_background_with_an_estimate(client, modern_info, tmp_path):
+    import time
+    from tests.test_cgobjects import CMS, PROXY, SHADOW
+    info = tmp_path / "cg.info"
+    info.write_text(modern_info.read_text() + "\n" + CMS + "\n" + SHADOW + "\n" + PROXY)
+    e = _upload(client, info)
+    data = Path(client.app.state.settings.data_dir)
+    (data / "cpinfos" / e["id"] / "cloudguard.db").unlink()                 # as for an entry indexed before the digest
+    (data / "cloudguard_builds.jsonl").unlink(missing_ok=True)
+    r = client.get(f"/api/entries/{e['id']}/cloudguard/objects").json()
+    for _ in range(100):
+        if r.get("available"):
+            break
+        b = r["building"]
+        assert b["bytes"] > 0 and b["files"] == 1 and b["estimate"] and "remaining" in b and 0 <= b["progress"] <= 1
+        time.sleep(0.05)
+        r = client.get(f"/api/entries/{e['id']}/cloudguard/objects").json()
+    assert r["available"] and r["counts"] == {"datacenter": 6, "imported": 4}
+    recs = [json.loads(x) for x in (data / "cloudguard_builds.jsonl").read_text().splitlines()]
+    assert recs[-1]["trigger"] == "open"
+
+
+def test_cloudguard_objects_absent(client, modern_info):
+    e = _upload(client, modern_info)
+    assert client.get(f"/api/entries/{e['id']}/cloudguard/objects").json() == {"available": False}

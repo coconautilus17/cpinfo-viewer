@@ -7,6 +7,7 @@ import { tableView, sqliteView } from './views.js';
 import { cpviewView } from './cpview.js';
 import { policyView } from './policy.js';
 import { perfView } from './perf.js';
+import { cloudguardView } from './cloudguard.js';
 import { isHtml, renderedFrame } from './htmlview.js';
 import { renderTopology } from './topology.js';
 import { inScope, inPart, pruneTree, idRanges } from './scope.js';
@@ -177,7 +178,8 @@ export async function render(root, ctx, entryId, restore) {
   } catch (e) { clear(root).append(h('div', { class: 'empty' }, e.message)); return; }
   if (S !== s) return;
   api.policy(entryId).then((p) => { if (S === s) { s.policyAvailable = p.available; drawGeneralInfo(); } }).catch(() => {});
-  api.perfSummary(entryId).then((p) => { if (S === s) { s.perfAvailable = !!(p.rows.length || p.checks.length); drawGeneralInfo(); } }).catch(() => {});
+  api.perfSummary(entryId).then((p) => { if (S === s) { s.perfAvailable = !!(p.rows.length || p.checks.length || (p.snapshots || []).length); drawGeneralInfo(); } }).catch(() => {});
+  api.cloudguard(entryId).then((c) => { if (S === s) { s.cgAvailable = !!(c.available || c.building); drawGeneralInfo(); } }).catch(() => {});
   api.topology(entryId).then((t) => {
     if (S !== s) return;
     s.topology = t;
@@ -231,9 +233,10 @@ function applyRestore(st) {
   const s = S;
   if (st.ticked) s.ticked = st.ticked;
   if (st.search) s.search = { ...s.search, ...st.search };
-  if (st.tabs) s.tabs = st.tabs.filter((t) => t.kind === 'cpview' || t.kind === 'policy' || t.kind === 'topology' || t.kind === 'perf' || s.nodes.has(t.sid)).map((t) => (t.kind === 'cpview'
+  if (st.tabs) s.tabs = st.tabs.filter((t) => t.kind === 'cpview' || t.kind === 'policy' || t.kind === 'topology' || t.kind === 'perf' || t.kind === 'cloudguard' || s.nodes.has(t.sid)).map((t) => (t.kind === 'cpview'
     ? { kind: 'cpview', cpv: t.cpv || {} } : t.kind === 'policy' ? { kind: 'policy', pol: t.pol || {} }
     : t.kind === 'perf' ? { kind: 'perf', perf: t.perf || {} }
+    : t.kind === 'cloudguard' ? { kind: 'cloudguard', cg: t.cg || {} }
     : t.kind === 'topology' ? { kind: 'topology', topo: { hidden: [], ...(t.topo || {}) } }
     : { sid: t.sid, viewer: t.viewer || null, line: t.line || 1, highlight: t.highlight || null, find: t.find || '' }));
   s.active = Math.min(st.active ?? 0, s.tabs.length - 1);
@@ -639,6 +642,7 @@ function drawGeneralInfo() {
         s.entry.cpview.every((x) => /^history(_SGM_\d+_\d+)?\.cpview\.db$/.test(x)) ? 'Logs history' : 'CPView history') : null,
       s.topology && s.topology.available ? h('button', { class: 'btn small primary', type: 'button', title: 'Map of the Check Point machines this cpinfo knows: policy, logs, clusters, SIC', onclick: () => openSpecial('topology') }, 'Topology') : null,
       s.perfAvailable ? h('button', { class: 'btn small primary', type: 'button', title: 'Acceleration, CoreXL, firewall memory, connections and licenses at a glance, and the health check and cpm_doctor results', onclick: () => openSpecial('perf') }, 'Performance') : null,
+      s.cgAvailable ? h('button', { class: 'btn small primary', type: 'button', title: 'Data centers the CloudGuard Controller maps: their state, failures and since when, and the gateways that enforce their objects', onclick: () => openSpecial('cloudguard') }, 'CloudGuard') : null,
       s.giOpen ? h('button', { class: 'btn small' + (s.giEdit ? ' on' : ''), type: 'button', title: 'Choose which lines General info shows (saved in the current profile)', onclick: toggleGiEdit }, s.giEdit ? 'Done' : 'Lines') : null,
       h('button', { class: 'btn small', type: 'button', title: 'Add a log collection (SmartEventCollectLogs, api status -s, DA logs, cpm_doctor, sho_debug, CloudGuard Controller, or any tar, zip, gz or text file): its text files become searchable here. Files already here are not added twice.', onclick: attachLogs }, 'Add logs'),
       toggle));
@@ -763,6 +767,7 @@ function tabLabel(sid, kind) {
   if (kind === 'policy') return 'Objects & policy';
   if (kind === 'topology') return 'Topology';
   if (kind === 'perf') return 'Performance';
+  if (kind === 'cloudguard') return 'CloudGuard';
   if (sid === undefined) return 'CPView history';
   const n = S.nodes.get(sid);
   if (!n) return '#' + sid;
@@ -794,7 +799,7 @@ function openPath(path) {
 function openSpecial(kind) {
   const s = S;
   let i = s.tabs.findIndex((t) => t.kind === kind);
-  if (i < 0) { s.tabs.push(kind === 'cpview' ? { kind, cpv: {} } : kind === 'topology' ? { kind, topo: { hidden: [] } } : kind === 'perf' ? { kind, perf: {} } : { kind, pol: {} }); i = s.tabs.length - 1; }
+  if (i < 0) { s.tabs.push(kind === 'cpview' ? { kind, cpv: {} } : kind === 'topology' ? { kind, topo: { hidden: [] } } : kind === 'perf' ? { kind, perf: {} } : kind === 'cloudguard' ? { kind, cg: {} } : { kind, pol: {} }); i = s.tabs.length - 1; }
   activate(i);
 }
 
@@ -838,14 +843,20 @@ async function activate(i) {
     perfView(s.el.content, s.id, t.perf, (sid) => openSection(sid));
     return;
   }
+  if (t.kind === 'cloudguard') {
+    clear(s.el.toolbar).append(h('span', { class: 'path' }, 'CloudGuard: the data center objects in this upload and how each shows up in cloud_proxy.elg. Open one for its log report. Times are the machine\'s local time.'));
+    cloudguardView(s.el.content, s.id, t.cg, (sid, line) => openSection(sid, line));
+    return;
+  }
   if (t.kind === 'policy') {
     clear(s.el.toolbar).append(h('span', { class: 'path' }, 'Objects & policy from objects_5_0.C and rulebases_5_0.fws in this cpinfo.'));
     policyView(s.el.content, s.id, t.pol);
     return;
   }
   if (t.kind === 'cpview') {
-    clear(s.el.toolbar).append(h('span', { class: 'path' }, 'CPView history: presets and explorer on the left. Pick a time window at the top; on a chart drag to zoom, Ctrl+wheel to zoom, Shift+wheel to move in time, ⤢ for a close-up.'));
-    cpviewView(s.el.content, s.id, s.ctx.profile, t.cpv, () => {}).then((stop) => { s.cpvStop = stop; });
+    const hint = h('span', { class: 'path' });
+    clear(s.el.toolbar).append(hint);
+    cpviewView(s.el.content, s.id, s.ctx.profile, t.cpv, () => {}, (text) => { hint.textContent = text; }).then((stop) => { s.cpvStop = stop; });
     return;
   }
   let info;
@@ -947,6 +958,7 @@ function viewState(s) {
   return {
     tabs: s.tabs.map((t) => (t.kind === 'cpview' ? { kind: 'cpview', cpv: t.cpv } : t.kind === 'policy' ? { kind: 'policy', pol: t.pol }
       : t.kind === 'perf' ? { kind: 'perf', perf: t.perf }
+      : t.kind === 'cloudguard' ? { kind: 'cloudguard', cg: t.cg }
       : t.kind === 'topology' ? { kind: 'topology', topo: t.topo }
       : { sid: t.sid, viewer: t.viewer, line: t.line, highlight: t.highlight, find: t.find })),
     active: s.active, ticked: s.ticked, search: s.search, profile: s.ctx.profile, domain: s.domain, part: s.part,

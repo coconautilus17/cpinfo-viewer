@@ -4,6 +4,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+import threading
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -21,7 +22,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from . import actions, cpview, devstats, perf, policy, sqlite_view, topology, watchdog
+from . import actions, cgdigest, cgobjects, cloudguard, cpview, cpvlayout, devstats, perf, policy, sqlite_view, topology, watchdog
 from . import history as logs_history
 from .config import Settings
 from .formats import FormatError
@@ -29,7 +30,7 @@ from .index import SearchNotReady
 from . import storage
 from .inbox import Watcher
 from .retention import Janitor
-from .library import Library, NotReady
+from .library import DuplicateSource, Library, NotReady
 from .profiles import DEFAULT, Conflict, ProfileStore
 from .shares import ShareStore
 from .rules import categories as categories_mod
@@ -210,6 +211,7 @@ def create_app(settings: Settings) -> FastAPI:
         return handler
 
     app.add_exception_handler(NotReady, _err(409))
+    app.add_exception_handler(DuplicateSource, _err(409))
     app.add_exception_handler(Conflict, _err(409))
 
     async def invalid_body(_req, exc: RequestValidationError):
@@ -302,7 +304,10 @@ def create_app(settings: Settings) -> FastAPI:
         in the query. Accepts .info, .cpinfo, .info.gz, .info.tar.gz and CPView databases; any other file (a tar, zip, gz, bz2 or xz archive, or a plain text
         file) becomes a log collection entry (kind collection). A log collection sent with a case_number that already
         has an entry joins that entry instead (as if added with POST .../attachments): the entry of the same host
-        when the case has several, else its newest cpinfo; the answer is that entry, with "joined": true. Answers at
+        when the case has several, else its newest cpinfo; the answer is that entry, with "joined": true. An archive
+        holding cpinfos (a bundle: fw1/<cpinfo>, fw1/<collector>, fw2/...) becomes one entry per cpinfo, each other
+        member added to the cpinfo of its folder; the answer is the first entry with "bundle": true and "entries"
+        (every new entry id). Answers at
         once with status indexing; poll GET /api/entries/{eid} until status is ready (browsing) and
         search_status is ready (search)."""
         started = datetime.now(timezone.utc).isoformat(timespec="microseconds")
@@ -320,6 +325,9 @@ def create_app(settings: Settings) -> FastAPI:
         joined = e.uploaded_at < started
         actions.ok("upload", e.id, type=actions.ext(filename), bytes=size, joined="yes" if joined else None,
                    case="yes" if case_number.strip() else None, file=actions.name(filename))
+        bundle = getattr(e, "bundle", None)
+        if bundle:
+            return {**asdict(e), "joined": False, "bundle": True, "entries": bundle}
         return {**asdict(e), "joined": joined}
 
     @app.post("/api/entries/{eid}/attachments", status_code=201, openapi_extra={"requestBody": {"required": True,
@@ -812,6 +820,88 @@ def create_app(settings: Settings) -> FastAPI:
         sk, group, source}, errors first. Rows whose source is not in the upload are left out."""
         return perf.summary(lib().index(eid), lib().get(eid).facts)
 
+    @app.get("/api/entries/{eid}/cloudguard")
+    def cloudguard_report(eid: str):
+        """The CloudGuard Controller report: {available, controller: {status, counts, starts}, datacenters: [{name,
+        type, url, status, since, health: ok|bad|unknown, imported, updates, failures, first_failure, last_failure,
+        last_success, failing_since, recovered_after, reasons, errors, timeline: [[time, ok|fail, text]]}],
+        gateways, sources: {cpstat, proxy}} read from cpstat vsec and cloud_proxy.elg (times are machine local)."""
+        dg, building = cg_digest(eid)
+        if building:
+            return {"available": False, "building": building}
+        r = cloudguard.report(perf.Finder.from_index(lib().index(eid)), dg)      # without a digest: cpstat vsec alone
+        return {"available": r is not None, **(r or {})}
+
+    cg_lock = threading.Lock()
+    cg_builds: dict[str, dict] = {}            # entries whose digest is being built on first open
+
+    def cg_digest(eid: str):
+        """(the entry's CloudGuard digest or None, the build under way or None). An entry indexed before digests
+        existed builds its own the first time it is asked, in the background: the caller shows the estimate."""
+        d, idx = lib().entry_dir(eid), lib().index(eid)
+        with cg_lock:
+            b = cg_builds.get(eid)
+            if b is None:
+                p = cgdigest.plan(d, idx)
+                if not p["needed"]:
+                    return p["digest"], None
+                log = settings.data_dir / cgdigest.BUILD_LOG
+                b = cg_builds[eid] = {"bytes": p["bytes"], "files": p["files"], "progress": 0.0, "t0": time.monotonic(),
+                                      "estimate_s": cgdigest.estimate(log, p["bytes"]),
+                                      "started": time.strftime("%Y-%m-%d %H:%M:%S")}
+
+                def run():
+                    try:
+                        cgdigest.ensure(d, idx, lambda f: b.update(progress=f), log=log, trigger="open")
+                    except Exception as ex:   # noqa: BLE001 - shown on the page, the next open tries again
+                        b["error"] = str(ex)
+                        actions.failed("cloudguard", eid, ex)
+                    finally:
+                        b["done"] = True
+                threading.Thread(target=run, name=f"cg-digest-{eid}", daemon=True).start()
+            if b.get("done"):
+                cg_builds.pop(eid, None)
+                if b.get("error"):
+                    raise RuntimeError(f"Reading the CloudGuard log failed: {b['error']}")
+                return cgdigest.plan(d, idx)["digest"], None
+        el = time.monotonic() - b["t0"]
+        f = b["progress"]
+        left = el * (1 - f) / f if f > 0.05 else max(b["estimate_s"] - el, 0)
+        return None, {"bytes": b["bytes"], "files": b["files"], "progress": round(f, 3), "started": b["started"],
+                      "estimate_s": b["estimate_s"], "estimate": cgdigest.about(b["estimate_s"]),
+                      "remaining": cgdigest.about(left)}
+
+    @app.get("/api/entries/{eid}/cloudguard/objects")
+    def cloudguard_objects(eid: str):
+        """CloudGuard data center objects: {available, objects: [{key, kind: datacenter | imported | query |
+        application, name, uid, type, datacenter, cloud_id, ips, props, ids: [{label, value}] (UIDs, feed IDs, AWS,
+        Azure, GCP and vCenter IDs), log_ids: [{label, value, count, first, last, how: named | thread}] (identifiers
+        only the log mentions), log_ids_more, children, source, appearances, errors, warnings, first_seen, last_seen,
+        last_problem, error_types: [{text, problem, count, first, last}]}], counts, sources}, from cmsDump.C,
+        cloudShadowObjectsDump.C, DataCenterQueryObjectsDump.C, CloudApplication.C and every cloud_proxy.elg
+        rotation. Secrets (passwords, keys, tokens) are never returned. While the log is read the first time:
+        {available: false, building: {bytes, files, progress, started, estimate_s, estimate, remaining}}."""
+        dg, building = cg_digest(eid)
+        if building:
+            return {"available": False, "building": building}
+        r = cgobjects.objects(None, dg) if dg is not None else None
+        return {"available": r is not None, **(r or {})}
+
+    @app.get("/api/entries/{eid}/cloudguard/log")
+    def cloudguard_log(eid: str, object: str, problem: str | None = None, type: str | None = None,
+                       how: str | None = None, q: str | None = None, limit: int = 2000):
+        """One object's lines in cloud_proxy.elg, oldest first: the newest `limit` (at most 5000) matching problem
+        (error | warning | problems), type (an error type), how (named | thread) and q (text, any case). {key, name,
+        kind, total, lines: [{time, level, logger, thread, text, detail (its trace), problem: error | warning | null,
+        type, how: named | thread (its data center's scanner thread), sid, line (from 1 in the section)}]}. Every
+        problem line is kept; of the others, the newest 20000."""
+        dg, _ = cg_digest(eid)
+        r = cgobjects.log(cgdigest.IndexSrc(lib().index(eid)), object, dg, problem, type, how, q,
+                          max(1, min(limit, 5000))) if dg is not None else None
+        if r is None:
+            raise KeyError(f"No CloudGuard object {object!r} in this entry")
+        return r
+
     @app.get("/api/entries/{eid}/cpview/schema")
     def cpv_schema(eid: str, source: str | None = None):
         """Tables and columns of a CPView history database, with the time range."""
@@ -832,6 +922,69 @@ def create_app(settings: Settings) -> FastAPI:
             raise KeyError("This entry has no CPView history database")
         return cpview.series(db, table, y, x=x, identifier=identifier or None, start=start, end=end,
                              points=max(50, min(points, 10000)), changes_only=changes_only)
+
+    cpv_conf_cache: dict = {}
+
+    def cpv_conf(eid: str):
+        """The entry's own cpview_conf.xml, parsed (None when the entry has none or no index)."""
+        idx = lib().entry_dir(eid) / "index.db"
+        key = (eid, idx.stat().st_mtime if idx.exists() else None)
+        if key not in cpv_conf_cache:
+            conf = None
+            try:
+                got = perf.Finder.from_index(lib().index(eid)).find("cpview_conf")
+            except (NotReady, KeyError, OSError):
+                got = None
+            if got:
+                text = "\n".join(got[1])
+                start = min((i for i in (text.find("<?xml"), text.find("<CPViewConfig")) if i >= 0), default=-1)
+                if start >= 0:
+                    try:
+                        conf = cpvlayout.parse(text[start:])
+                    except Exception:            # a damaged file: fall back to the tables
+                        conf = None
+            cpv_conf_cache[key] = conf
+        return cpv_conf_cache[key]
+
+    @app.get("/api/entries/{eid}/cpview/screens")
+    def cpv_screens(eid: str, source: str | None = None):
+        """CPView's menu as the machine shows it: from the entry's cpview_conf.xml ("from": "cpview_conf.xml"),
+        pruned by machine type (flags) and the database; menus are [{name, children}] and [{name, view}]. Without
+        the file ("from": "tables") every table is a screen, under menus named by the table's first word."""
+        _src, db = cpv_db(eid, source)
+        if db is None:
+            raise KeyError("This entry has no CPView history database")
+        conf = cpv_conf(eid)
+        if conf is None or _src == logs_history.DB_NAME:     # the logs history has no CPView screens
+            return {"from": "tables", "flags": [], **cpvlayout.generic_layout(db)}
+        fl = cpvlayout.machine_flags(cpvlayout.flags(lib().get(eid).facts), db)
+        return {"from": "cpview_conf.xml", "flags": sorted(fl), **cpvlayout.layout(conf, db, fl)}
+
+    @app.get("/api/entries/{eid}/cpview/screen")
+    def cpv_screen(eid: str, view: str, t: int, source: str | None = None):
+        """One CPView screen at moment t (Unix seconds): {at, prev, next, blocks: [{heading, items}]}; items are
+        {kind: stat, name, value, hot[, epoch]} or {kind: table, columns, rows: [[{text, hot[, epoch]}]]}; epoch marks a
+        time for the browser to show in its zone. view is a key from cpview/screens."""
+        _src, db = cpv_db(eid, source)
+        if db is None:
+            raise KeyError("This entry has no CPView history database")
+        if view.startswith("table:"):
+            return cpvlayout.generic_screen(db, view, t)
+        conf = cpv_conf(eid)
+        if conf is None:
+            raise KeyError("This entry has no cpview_conf.xml")
+        fl = cpvlayout.machine_flags(cpvlayout.flags(lib().get(eid).facts), db)
+        return cpvlayout.screen(conf, db, view, t, fl)
+
+    @app.get("/api/entries/{eid}/cpview/moment")
+    def cpv_moment(eid: str, tables: str, t: int, source: str | None = None):
+        """The console view: every column of each table (comma separated) at one moment: at is the last sample at
+        or before t (Unix seconds; the first one when t is earlier), prev and next the samples around it, and each
+        table's rows from its own last sample at or before at, enum values resolved."""
+        _src, db = cpv_db(eid, source)
+        if db is None:
+            raise KeyError("This entry has no CPView history database")
+        return cpview.moment(db, [x for x in tables.split(",") if x][:40], t)
 
     # ---------- objects & policy (from objects_5_0.C / rulebases_5_0.fws) ----------
     policy_cache: dict[str, policy.Model] = {}

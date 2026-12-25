@@ -10,6 +10,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import tarfile
 import threading
 import time
 import uuid
@@ -21,7 +22,7 @@ import logging
 from pathlib import Path
 from typing import BinaryIO, Callable, Literal
 
-from . import actions, attached, devstats, history, logsources, machine, sectionstore
+from . import actions, attached, bundles, cgdigest, devstats, history, logsources, machine, sectionstore
 from .config import Settings
 from .cpview import is_cpview_name
 from .formats import FormatError, Materialized, materialize
@@ -34,7 +35,8 @@ from .rules.model import Ruleset
 CHUNK = 1024 * 1024
 KNOWN_EXT = (".info.tar.gz", ".cpinfo.tar.gz", ".info.tgz", ".info.gz", ".cpinfo.gz", ".tar.gz", ".tgz", ".gz",
              ".tar", ".info", ".cpinfo", ".zip", ".log", ".elg", ".txt")
-COLLECTION_FALLBACK = ("No cpinfo file found", "does not look like a cpinfo")   # then the upload is a log collection
+COLLECTION_FALLBACK = ("No cpinfo file found", "does not look like a cpinfo", "(ratio limit)")   # then the upload is a
+# log collection (a collection unpacks under the same budget, so a real zip bomb still fails there)
 
 
 @dataclass
@@ -76,8 +78,31 @@ class _Done(Exception):
     """Internal: phase 1 finished early (CPView-only upload)."""
 
 
+OTHER_HOSTNAMES = "Other hostnames"
+
+
+def _with_aliases(facts: dict, aliases: set) -> dict:
+    """facts with the machine's other names (a renamed machine's old one) as a fact, when it has any."""
+    others = sorted(aliases - {facts.get("Hostname", "")})
+    facts.pop(OTHER_HOSTNAMES, None)
+    if others and facts.get("Hostname"):
+        facts[OTHER_HOSTNAMES] = ", ".join(others)
+    return facts
+
+
+def host_names(facts: dict) -> set[str]:
+    """Every name an entry's machine answers to."""
+    names = {facts.get("Hostname", "")} | {h.strip() for h in facts.get(OTHER_HOSTNAMES, "").split(",")}
+    names.discard("")
+    return names
+
+
 class NotReady(ValueError):
     """The entry is still indexing or failed, so it can't be browsed."""
+
+
+class DuplicateSource(ValueError):
+    """Every file of an added archive is already in the entry, from an earlier source."""
 
 
 def _ext(filename: str) -> str:
@@ -228,34 +253,19 @@ class Library:
         e = Entry(id=uuid.uuid4().hex, filename=Path(filename or "upload").name, nickname=nickname.strip(),
                   case_number=case_number.strip(), note=note.strip(),
                   uploaded_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"))
-        e.stage = "Waiting"
-        d = self.entry_dir(e.id)
-        d.mkdir(parents=True)
-        dst = d / f"original{_ext(e.filename)}"
+        tmp = self.settings.data_dir / "tmp" / f"upload-{e.id}{_ext(e.filename)}"
+        tmp.parent.mkdir(parents=True, exist_ok=True)
         size = 0
         try:
-            with open(dst, "wb") as f:
+            with open(tmp, "wb") as f:
                 while chunk := stream.read(CHUNK):
                     size += len(chunk)
                     if size > self.settings.max_upload_bytes:
                         raise FormatError(f"Upload too large (limit {self.settings.max_upload_bytes} bytes).")
                     f.write(chunk)
-        except BaseException:
-            shutil.rmtree(d, ignore_errors=True)
-            raise
-        e.size_bytes = size
-        try:
-            joined = self._join_case(e.filename, dst, e.case_number)
-        except BaseException:
-            shutil.rmtree(d, ignore_errors=True)
-            raise
-        if joined is not None:
-            shutil.rmtree(d, ignore_errors=True)
-            return joined
-        self._save(e)
-        if self._pool:
-            self._pool.submit(self._index_job, e.id)
-        return e
+            return self.adopt(filename, tmp, nickname=nickname, case_number=case_number, note=note)
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def adopt(self, filename: str, src: Path, nickname: str = "", case_number: str = "", note: str = "") -> Entry:
         """Move an already-received file (same filesystem) into a new entry, or, for a log collection whose case
@@ -263,9 +273,17 @@ class Library:
         joined = self._join_case(filename, src, case_number)
         if joined is not None:
             return joined
-        e = Entry(id=uuid.uuid4().hex, filename=Path(filename or "upload").name, nickname=nickname.strip(),
+        labels = {"nickname": nickname, "case_number": case_number, "note": note}
+        if bundles.cpinfos(filename, src):
+            return self._bundle(filename, src, labels)
+        return self._new_entry(Path(filename or "upload").name, src, **labels)
+
+    def _new_entry(self, filename: str, src: Path, nickname: str = "", case_number: str = "", note: str = "") -> Entry:
+        """An entry for src (moved into it), queued for indexing."""
+        e = Entry(id=uuid.uuid4().hex, filename=filename, nickname=nickname.strip(),
                   case_number=case_number.strip(), note=note.strip(),
                   uploaded_at=datetime.now(timezone.utc).isoformat(timespec="microseconds"))
+        e.stage = "Waiting"
         d = self.entry_dir(e.id)
         d.mkdir(parents=True)
         dst = d / f"original{_ext(e.filename)}"
@@ -275,6 +293,102 @@ class Library:
         if self._pool:
             self._pool.submit(self._index_job, e.id)
         return e
+
+    def _bundle(self, filename: str, src: Path, labels: dict) -> Entry:
+        """An upload holding cpinfos: one entry per cpinfo (labels copied), named "<folder>/<name>"; every other
+        member is added to the cpinfo of its folder (or the nearest one above), as if added with Add logs. Members
+        no folder places are matched by host once the cpinfos are indexed; the rest become one collection entry.
+        Returns the first entry, with .bundle the ids of all the cpinfo entries."""
+        tmp = self.settings.data_dir / "tmp" / f"bundle-{uuid.uuid4().hex}"
+        try:
+            up = logsources.unpack_source(src, tmp, filename, self.settings.max_ratio, nested_max=0)
+            files = sorted((p.relative_to(tmp).as_posix(), p) for p in up.files)
+            cps = [(r, p) for r, p in files if bundles.is_cpinfo_name(r)]
+            if not cps:
+                return self._new_entry(Path(filename or "upload").name, src, **labels)
+            names = bundles.display_names([r for r, _ in cps])
+            entries = {r: self._new_entry(names[r], p, **labels) for r, p in cps}
+            others = [(r, p) for r, p in files if not bundles.is_cpinfo_name(r)]
+            owner = bundles.assign([r for r, _ in cps], [r for r, _ in others])
+            groups: dict[str, list[tuple[str, Path]]] = {}
+            rest: list[tuple[str, Path]] = []
+            for r, p in others:
+                (groups.setdefault(owner[r], []) if owner[r] else rest).append((r, p))
+            for cp, items in groups.items():
+                base = Path(cp).parent.as_posix()
+                self._attach_members(entries[cp].id, items, base, tmp)
+            if rest:
+                hold = self.settings.data_dir / "tmp" / f"bundle-rest-{uuid.uuid4().hex}"
+                hold.mkdir(parents=True)
+                moved = []
+                for r, p in rest:
+                    dst = hold / r
+                    dst.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.move(str(p), dst)
+                    moved.append((r, dst))
+                ids = [e.id for e in entries.values()]
+                if self._pool:
+                    self._pool.submit(self._bundle_rest, filename, ids, moved, hold, labels)
+            first = next(iter(entries.values()))
+            first.bundle = [e.id for e in entries.values()]
+            actions.ok("bundle", first.id, entries=len(entries), attached=sum(map(len, groups.values())),
+                       rest=len(rest) or None, file=actions.name(filename))
+            return first
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+    def _attach_members(self, entry_id: str, items: list[tuple[str, Path]], base: str, scratch: Path) -> None:
+        """Add bundle members to an entry: each archive as its own source, the loose files together as one."""
+        loose = []
+        for r, p in items:
+            if logsources.ARCHIVE.search(r):
+                try:
+                    self.attach(entry_id, Path(r).name, p, queue=True)
+                except (DuplicateSource, FormatError) as ex:
+                    actions.failed("bundle-attach", entry_id, ex, file=actions.name(r))
+            else:
+                loose.append((r, p))
+        if loose:
+            tar = scratch / f"loose-{uuid.uuid4().hex}.tar"
+            with tarfile.open(tar, "w") as tf:
+                for r, p in loose:
+                    rel = r[len(base) + 1:] if base not in ("", ".") and r.startswith(base + "/") else r
+                    tf.add(p, arcname=rel)
+            name = f"{(Path(base).name or 'bundle')} files.tar"
+            try:
+                self.attach(entry_id, name, tar, queue=True)
+            except (DuplicateSource, FormatError) as ex:
+                actions.failed("bundle-attach", entry_id, ex, file=name)
+
+    def _bundle_rest(self, filename: str, ids: list[str], items: list[tuple[str, Path]], hold: Path,
+                     labels: dict) -> None:
+        """Bundle members no folder placed: to the cpinfo of the same host, once the cpinfos are indexed; the
+        rest into one collection entry."""
+        try:
+            ready = [e for e in (self.wait(i, 6 * 3600) for i in ids) if e.status == "ready"]
+            left = []
+            for r, p in items:
+                host = logsources.peek_host(p, Path(r).name, self.settings,
+                                            self.settings.data_dir / "tmp" / f"peek-{uuid.uuid4().hex}")
+                target = next((e for e in ready if host and host in host_names(e.facts)), None)
+                if target is None:
+                    left.append((r, p))
+                    continue
+                try:
+                    self.attach(target.id, Path(r).name, p, queue=True)
+                except (DuplicateSource, FormatError, NotReady) as ex:
+                    actions.failed("bundle-attach", target.id, ex, file=actions.name(r))
+            if left:
+                tar = hold / "rest.tar"
+                with tarfile.open(tar, "w") as tf:
+                    for r, p in left:
+                        tf.add(p, arcname=r)
+                stem = re.sub(r"\.(zip|tar|tgz|tar\.(gz|bz2|xz))$", "", Path(filename).name, flags=re.I)
+                self._new_entry(f"{stem} (other files).tar", tar, **labels)
+        except Exception as ex:                       # noqa: BLE001  (a background job: log it, never raise)
+            actions.failed("bundle-rest", ids[0] if ids else "-", ex)
+        finally:
+            shutil.rmtree(hold, ignore_errors=True)
 
     def add_file(self, path: Path, **labels) -> Entry:
         with open(path, "rb") as f:
@@ -344,6 +458,13 @@ class Library:
         with self._attach_lock:          # two adds at once must not take the same number
             meta = logsources.store(d, logsources.next_n(d), filename, src, self.settings, kind_id=kind or None,
                                     host=host)
+            dup = logsources.duplicate_of(d, meta["n"])
+            if dup is not None:
+                shutil.rmtree(d / "attached" / f"src-{meta['n']}", ignore_errors=True)
+                ex = DuplicateSource(f"{filename} is already attached as source {dup}: every file in it is there.")
+                actions.failed("attach", entry_id, ex, type=actions.ext(filename), bytes=size,
+                               file=actions.name(filename))
+                raise ex
         actions.ok("attach", entry_id, type=actions.ext(filename), bytes=size, kind=(meta or {}).get("kind"),
                    reindex="later" if not reindex else None, file=actions.name(filename))
         if reindex:
@@ -374,7 +495,7 @@ class Library:
         if len(cands) > 1:
             host = logsources.peek_host(path, filename, self.settings,
                                         self.settings.data_dir / "tmp" / f"peek-{uuid.uuid4().hex}")
-            same = [e for e in cands if host and e.facts.get("Hostname") == host]
+            same = [e for e in cands if host and host in host_names(e.facts)]
             target = (same or [e for e in cands if e.kind == "cpinfo"] or cands)[0]
         self.attach(target.id, filename, path, queue=True)
         return self.get(target.id)
@@ -665,7 +786,9 @@ class Library:
                 # the logs part starts here (see _logs_job); a collection's whole text is its logs: its Sources
                 # header lists every source, so it changes with them
                 main_size = 0 if collection else m.info_path.stat().st_size
-                result["attachments"] = parts + logsources.apply(d, m.info_path, host, settings=self.settings)
+                aliases: set = set()
+                result["attachments"] = parts + logsources.apply(d, m.info_path, host, settings=self.settings,
+                                                                 aliases_out=aliases)
                 stage(None if again else "Reading sections", 0.7)
                 for p in d.glob("index*"):
                     p.unlink()
@@ -673,8 +796,8 @@ class Library:
                 stage(None if again else "Reading facts", 0.9)
                 idx = IndexDB(d / "index.db", m.info_path)
                 try:
-                    result["facts"] = logsources.merge_facts(logsources.sources(d),
-                                                             facts_mod.extract(self.ruleset_provider(), idx), collection)
+                    result["facts"] = _with_aliases(logsources.merge_facts(
+                        logsources.sources(d), facts_mod.extract(self.ruleset_provider(), idx), collection), aliases)
                 finally:
                     idx.close()
                 if again or collection or not self._vsx_join(entry_id, result["facts"]):
@@ -683,7 +806,8 @@ class Library:
             result["extras"] = [str(p.relative_to(d / "extras")) for p in m.extras]
             idx = IndexDB(d / "index.db", m.info_path)
             try:
-                result["extras"] = self._history(d, idx, result["facts"], result["extras"], within(0.93, 0.99))
+                result["extras"] = self._history(d, idx, result["facts"], result["extras"], within(0.93, 0.96))
+                cgdigest.ensure(d, idx, within(0.96, 0.99), self._cg_stage(stage, 0.96), self._cg_log())
             finally:
                 idx.close()
             result["cpview"] = [x for x in result["extras"] if is_cpview_name(x)]
@@ -856,6 +980,14 @@ class Library:
         if self._pool:
             self._pool.submit(self._logs_job, entry_id)
 
+    def _cg_log(self) -> Path:
+        """The CloudGuard build log: each digest build's sizes and timing, to make the estimates better."""
+        return self.settings.data_dir / cgdigest.BUILD_LOG
+
+    @staticmethod
+    def _cg_stage(stage, at: float):
+        return lambda est: stage(f"Reading the CloudGuard log ({cgdigest.about(est)})", at)
+
     @staticmethod
     def _history(d: Path, idx: IndexDB, facts: dict, extras: list[str], progress=None) -> list[str]:
         """The Logs history step: set the Timezone fact (when the machine names one) and write
@@ -892,7 +1024,9 @@ class Library:
             part.write_bytes(b"")
             if collection:
                 logsources.synthetic_header(part, logsources.sources(d))
-            logs = logsources.apply(d, part, host, out=part, own=own, read=text.read, settings=self.settings)
+            aliases: set = set()
+            logs = logsources.apply(d, part, host, out=part, own=own, read=text.read, settings=self.settings,
+                                    aliases_out=aliases)
             stage("Reading sections", 0.5)
             logs_secs = replace_logs(db, part)
             main_pieces = [p for p in old["pieces"] if p[1] <= main_size]
@@ -911,13 +1045,15 @@ class Library:
             stage("Reading facts", 0.8)
             idx = IndexDB(db, text)
             try:
-                facts = logsources.merge_facts(logsources.sources(d), facts_mod.extract(self.ruleset_provider(), idx),
-                                               collection)
+                facts = _with_aliases(logsources.merge_facts(logsources.sources(d),
+                                                             facts_mod.extract(self.ruleset_provider(), idx),
+                                                             collection), aliases)
                 stage("Reading history", 0.82)
                 extras = self._history(d, idx, facts, e.extras, within(0.82, 0.85))
+                cgdigest.ensure(d, idx, within(0.85, 0.9), self._cg_stage(stage, 0.85), self._cg_log())
             finally:
                 idx.close()
-            searching = within(0.85, 0.99)
+            searching = within(0.9, 0.99)
             stale = build_search(text, db, lambda done, total: searching(done / max(total, 1)), only_logs=True)
             for p in stale:
                 p.unlink(missing_ok=True)

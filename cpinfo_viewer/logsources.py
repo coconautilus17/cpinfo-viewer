@@ -23,11 +23,12 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
+from . import hcp, mgmtdebug, nul
+from .nul import is_binary
 from .formats import CHUNK, RATIO_FLOOR, FormatError
 
 FILE_MARK = b"-" * 66
 SECTION_MARK = b"=" * 46
-BINARY_PEEK = 8192
 SRC_DIR = re.compile(r"^(?:src|smecollect)-(\d+)$")   # smecollect-<n>: SmartEvent attachments before sources
 SME_ROOT = "/SmartEventCollectLogs"
 NESTED_MAX = 300 * 1024 * 1024
@@ -69,6 +70,14 @@ KINDS = [
     Kind("vsec_controller", "CloudGuard Controller logs",
          member=r"^(cloud_proxy\.elg|cpstat_vsec\.txt|vsec_controller_start\.txt)$", root="/CloudGuardController"),
     Kind("smecollect", "SmartEventCollectLogs", member=r"^opt/CPrt-R[^/]*/|^tmp/sme-diag/", fixed=SME_ROOT),
+    # Health Check Point report: the web app layout (results/sample.js) or `hcp -r all`'s (<host>.js, <host>_hardening.json)
+    Kind("hcp_report", "Health Check Point report", name=r"^hcp_report_.+\.(tar\.gz|tgz|tar)$",
+         member=r"^results/sample\.js$|^[^/]+_hardening\.json$"),
+    # management debug: the Go mgmt_debug (R82.10+) and the older bash $FWDIR/scripts/mgmt_debug.sh
+    Kind("mgmt_debug", "Management debug (mgmt_debug)",
+         name=r"^[a-z][a-z_-]*_debug_\d{4}-\d\d-\d\dT\d\d-\d\d\.(tgz|tar\.gz|tar|zip)$",
+         member=r"^[a-z][a-z_-]*_debug_\d{4}-\d\d-\d\dT\d\d-\d\d/session\.log$"),
+    Kind("mgmt_debug_sh", "Management debug (mgmt_debug.sh)", name=r"^mgmt\d\d-\d\d-\d{4}-\d\d-\d\d-\d\d\.tar\.gz$"),
     Kind("generic", "Log collection"),
 ]
 BY_ID = {k.id: k for k in KINDS}
@@ -238,9 +247,7 @@ def _safe(name: str) -> PurePosixPath | None:
 def _copy(fi, dst: Path, budget: _Budget) -> None:
     dst.parent.mkdir(parents=True, exist_ok=True)
     with open(dst, "wb") as fo:
-        while chunk := fi.read(CHUNK):
-            fo.write(chunk)
-            budget.add(len(chunk))
+        nul.copy(fi, fo, CHUNK, budget.add)       # NUL runs dropped: neither stored nor counted
 
 
 def unpack_source(archive: Path, dest: Path, filename: str, max_ratio: int, nested_max: int = NESTED_MAX,
@@ -357,10 +364,6 @@ def _after(dst: Path, rel: PurePosixPath, depth: int, budget: _Budget, out: Unpa
     dst.unlink()
 
 
-def is_binary(p: Path) -> bool:
-    with open(p, "rb") as f:
-        return b"\x00" in f.read(BINARY_PEEK)
-
 
 # ---------- facts ----------
 
@@ -372,6 +375,8 @@ NAME_DATES = (
     (re.compile(r"(\d{4})\.(\d\d)\.(\d\d)_(\d\d)-(\d\d)-(\d\d)"), "%Y %m %d %H %M %S"),
     (re.compile(r"(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)"), "%Y %m %d %H %M %S"),
     (re.compile(r"(\d{1,2})([A-Z][a-z]{2})(\d{4})-(\d\d)(\d\d)(\d\d)"), "%d %b %Y %H %M %S"),
+    (re.compile(r"_(\d\d)_(\d\d)_(\d\d)_(\d\d)_(\d\d)(?=\.|$)"), "%d %m %y %H %M"),     # hcp_report_<host>_dd_mm_yy_HH_MM
+    (re.compile(r"^mgmt(\d\d)-(\d\d)-(\d{4})-(\d\d)-(\d\d)-(\d\d)\."), "%d %m %Y %H %M %S"),   # mgmt_debug.sh
 )
 
 
@@ -380,9 +385,53 @@ def _head(p: Path, n: int = 64 * 1024) -> bytes:
         return f.read(n)
 
 
+def _declared(rel: str, p: Path) -> str:
+    """The hostname a file states about its own machine, or ""."""
+    base = rel.rsplit("/", 1)[-1]
+    if base == "cpsdc_metadata.json":
+        try:
+            return str(json.loads(p.read_text(encoding="utf-8", errors="replace")).get("host_name") or "")
+        except (ValueError, AttributeError):
+            return ""
+    if rel == "config/active" or rel.endswith("/config/active"):
+        m = re.search(rb"^machine:hostname (\S+)", _head(p, 1 << 20), re.M)
+        return m.group(1).decode(errors="replace") if m else ""
+    if base == "mini_cpinfo.txt":
+        m = re.search(rb"^Linux (\S+) ", _head(p, 1 << 20), re.M)
+        return m.group(1).decode(errors="replace") if m else ""
+    if base.endswith(".js") and hcp.is_data(p):
+        return str(((hcp.load(p) or {}).get("metadata") or {}).get("hostname") or "")
+    return ""
+
+
+DECLARED_ORDER = ("cpsdc_metadata.json", "config/active", ".js", "mini_cpinfo.txt")
+
+
+def declared_host(files: list[tuple[str, Path]]) -> str:
+    """The host the source's own metadata names, in this order: collector metadata host_name, config/active
+    machine:hostname, HCP report metadata.hostname, mini_cpinfo's uname line. The first (by path) of each wins."""
+    def rank(rel: str) -> int:
+        base = rel.rsplit("/", 1)[-1]
+        for i, key in enumerate(DECLARED_ORDER):
+            if base == key or rel.endswith("/" + key) or rel == key or (key == ".js" and base.endswith(".js")):
+                return i
+        return len(DECLARED_ORDER)
+    for rel, p in sorted(files, key=lambda f: (rank(f[0]), f[0])):
+        if rank(rel) == len(DECLARED_ORDER):
+            break
+        h = _declared(rel, p)
+        if h:
+            return h
+    return ""
+
+
 def host_of(files: list[tuple[str, Path]]) -> str:
-    """The machine a source came from: the most common host in .elg line prefixes ([proc pid tid]@host[date]),
-    then in syslog lines (Gaia writes the year after the time)."""
+    """The machine a source came from: what it declares (declared_host), else the most common host in .elg line
+    prefixes ([proc pid tid]@host[date]), then in syslog lines (Gaia writes the year after the time). A renamed
+    machine's logs keep its old name; its metadata has the new one."""
+    declared = declared_host(files)
+    if declared:
+        return declared
     votes: Counter = Counter()
     for rel, p in files:
         base = rel.rsplit("/", 1)[-1]
@@ -464,7 +513,7 @@ def facts_of(kind: Kind, filename: str, files: list[tuple[str, Path]], host: str
     if versions:
         out["Version"] = versions.most_common(1)[0][0]
     for r, p in files:
-        if re.search(r"(cpinfo\.elg\.elg|cpinfo_y_all\.txt|mgmt_version\.info|collected_da_data_[^/]*\.log)$", r):
+        if re.search(r"(cpinfo\.elg\.elg|cpinfo_y_all\.txt|mgmt_version\.info|collected_da_data_[^/]*\.log|mini_cpinfo\.txt)$", r):
             m = TAKE.search(_head(p, 256 * 1024))
             if m:
                 out["Jumbo take"] = (m.group(1) or m.group(2)).decode()
@@ -532,6 +581,9 @@ def store(entry_dir: Path, n: int, filename: str, src: Path, settings, kind_id: 
             found = want
         up = unpack_source(src, tmp / "files", filename, settings.max_ratio,
                            getattr(settings, "nested_max_bytes", NESTED_MAX))
+        reports, debugs = prepare_files(tmp / "files")
+        if reports or debugs:
+            up.files = sorted(p for p in (tmp / "files").rglob("*") if p.is_file())
         files = [(p.relative_to(tmp / "files").as_posix(), p) for p in up.files]
         text = [(r, p) for r, p in files if not is_binary(p)]
         if not text:
@@ -548,7 +600,15 @@ def store(entry_dir: Path, n: int, filename: str, src: Path, settings, kind_id: 
                 "host": host or auto_host, "host_detected": auto_host, "files": len(files),
                 "bytes": sum(p.stat().st_size for _, p in files),
                 "skipped": {"binary": len(files) - len(text), "nested_kept": up.nested_kept},
+                "text_sha256": sorted({_sha_file(p) for _, p in text if p.stat().st_size}),
                 "facts": facts_of(found, name, text, host or auto_host, up.newest)}
+        if found.id == "hcp_report" and reports:
+            hf = hcp.facts(reports[0])
+            if any(rx.search(name) for rx, _ in NAME_DATES):
+                hf.pop("Date", None)            # the name's time is the machine's local time; the report's is UTC
+            meta["facts"].update(hf)
+        if found.id == "mgmt_debug" and debugs:
+            meta["facts"].update(mgmtdebug.facts(debugs))
         if not keep_original:
             pass                  # source 0 of a collection entry: the entry's own original is the archive
         elif move:
@@ -649,6 +709,25 @@ def _sha_file(p: Path) -> str:
     return h.hexdigest()
 
 
+def duplicate_of(entry_dir: Path, n: int) -> int | None:
+    """The earlier source that already holds every text file of source n (the same archive again, maybe in another
+    wrapper: .tar after .tar.gz), or None. Compares the text_sha256 lists store() writes (a source's unpacked files
+    are gone once it is indexed); sources stored before that list match by their original's sha256 only."""
+    stored = sources(entry_dir)
+    new = next((meta for m, _, meta in stored if m == n), None)
+    if not new:
+        return None
+    mine = set(new.get("text_sha256") or [])
+    for m, _, meta in stored:
+        if m == n:
+            continue
+        if meta.get("sha256") and meta.get("sha256") == new.get("sha256"):
+            return m
+        if mine and mine <= set(meta.get("text_sha256") or []):
+            return m
+    return None
+
+
 def section_path(kind: Kind, rel: str, n: int, host: str, main_host: str) -> str:
     base = f"{kind.root}/{rel}" if kind.root else f"/{rel}"
     if kind.fixed:
@@ -691,8 +770,21 @@ def _infer_hosts(stored, cands: list[_Cand], own_sha: dict[str, str], main_host:
                     c.path = section_path(kind, c.rel, n, host, main_host)
 
 
+def host_aliases(main_host: str, read, own: list[tuple[str, int, int]]) -> set[str]:
+    """The names the entry's machine goes by: its host, the host in its own .elg lines and its config/active
+    hostname (they differ on a renamed machine)."""
+    names = {main_host, _own_host(read, own)}
+    for name, start, end in own:
+        if name.endswith("/config/active"):
+            m = re.search(rb"^machine:hostname (\S+)", read(start, min(end, start + (1 << 20))), re.M)
+            if m:
+                names.add(m.group(1).decode(errors="replace"))
+    names.discard("")
+    return names
+
+
 def apply(entry_dir: Path, info: Path, main_host: str = "", out: Path | None = None, own=None, read=None,
-          settings=None) -> list[dict]:
+          settings=None, aliases_out: set | None = None) -> list[dict]:
     """Append every stored source to info: a level-1 manifest section per source, then its kept text files. Returns
     the attachments' records. main_host: the entry's host (files of that host keep their real paths); without
     one, the host in the cpinfo's own .elg lines, else source 0's (a collection entry's own upload).
@@ -709,6 +801,9 @@ def apply(entry_dir: Path, info: Path, main_host: str = "", out: Path | None = N
         own = _cpinfo_files(info) if info.exists() else []
     if not main_host:
         main_host = _own_host(read, own) or next((m.get("host", "") for n, _, m in stored if n == 0), "")
+    aliases = host_aliases(main_host, read, own) if main_host else set()
+    if aliases_out is not None:
+        aliases_out |= aliases
     taken = {name for name, _, _ in own}
     seen: dict[tuple[str, str], str] = {}
     own_logical: dict[tuple[str, str], list[tuple[str, int, int]]] = {}
@@ -718,6 +813,8 @@ def apply(entry_dir: Path, info: Path, main_host: str = "", out: Path | None = N
     for n, d, meta in stored:
         kind = BY_ID.get(meta.get("kind", "generic"), BY_ID["generic"])
         host = meta.get("host", "")
+        if host in aliases:
+            host = main_host                    # the machine's old (or other) name: the entry's own files
         root = d / "files"
         for p in sorted(root.rglob("*")) if root.is_dir() else []:
             if not p.is_file():
@@ -743,12 +840,16 @@ def apply(entry_dir: Path, info: Path, main_host: str = "", out: Path | None = N
             seen.setdefault((main_host, h), name)
             own_sha.setdefault(h, name)
     _infer_hosts(stored, cands, own_sha, main_host)
+    any_sha = dict(own_sha)            # every file kept so far, whatever its host
     for c in cands:
         key = (c.host, c.sha)
         if key in seen:
             c.drop = f"same as {seen[key]}"
+        elif c.host.startswith("#src") and c.sha in any_sha:
+            c.drop = f"same as {any_sha[c.sha]}"      # a host-less source re-sending a file another source holds
         else:
             seen[key] = c.path
+            any_sha.setdefault(c.sha, c.path)
     # level 2: a log contained in another copy of the same log (same host)
     groups: dict[tuple[str, str], list[_Cand]] = {}
     for c in cands:
@@ -825,6 +926,12 @@ def apply(entry_dir: Path, info: Path, main_host: str = "", out: Path | None = N
     return records
 
 
+def prepare_files(root: Path) -> tuple[list[dict], list[dict]]:
+    """An unpacked source made readable, on every unpack (store and ensure_files): health check reports keep one
+    data copy plus text files, mgmt_debug tails move to the logs they tail. Returns (reports, debugs)."""
+    return hcp.prepare(root), mgmtdebug.prepare(root)
+
+
 def ensure_files(entry_dir: Path, settings, entry_original: Path | None = None) -> None:
     """Unpack again every source whose files/ were dropped (they are, once its sections are in the store), from
     its kept original; source 0 of a collection entry unpacks the entry's own upload."""
@@ -840,6 +947,7 @@ def ensure_files(entry_dir: Path, settings, entry_original: Path | None = None) 
         shutil.rmtree(tmp, ignore_errors=True)
         unpack_source(orig, tmp, meta.get("filename", orig.name), settings.max_ratio,
                       getattr(settings, "nested_max_bytes", NESTED_MAX))
+        prepare_files(tmp)                         # the same layout as when it was stored
         tmp.rename(d / "files")
 
 

@@ -50,11 +50,21 @@ function section(title, note, ...kids) {
   return h('section', { class: 'dev-sec' }, h('h2', {}, title), note ? h('p', { class: 'muted dev-note' }, note) : null, ...kids);
 }
 
+/** The shared text tile and the Space note: the section store is already the shared size, so the saving is said
+ * once, on disk (compressed) and in text (raw). */
+export function sharedText(st) {
+  return {
+    value: `${fmtBytes(st.stored_bytes_unshared - st.stored_bytes)} on disk`,
+    note: `${fmtBytes(st.raw_bytes_unshared - st.raw_bytes)} of text · ${num(st.pieces)} stored pieces, ${num(st.uses)} uses`,
+    storeNote: `the section store is ${fmtBytes(st.stored_bytes)}, would be ${fmtBytes(st.stored_bytes_unshared)} unshared`,
+  };
+}
+
 function view(s) {
   const r = s.resources;
   const today = s.uploads.today;
   const sp = s.space;
-  const shared = sp.store.saved_bytes;
+  const shared = sharedText(sp.store);
   const kinds = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ k, n }));
   const days = s.uploads.days;
   const short = (d) => d.slice(5);
@@ -64,7 +74,7 @@ function view(s) {
     tile('Open browsers', num(s.browsers.open), `tabs seen in the last ${s.browsers.window_s} s`),
     tile('Added today', `${num(today.archives)} archives`, `${num(today.files)} single files, ${fmtBytes(today.bytes)}`),
     tile('Data on disk', fmtBytes(sp.total), `${fmtBytes(sp.disk.free)} free on the disk`),
-    tile('Shared text saves', fmtBytes(shared), `${num(sp.store.pieces)} stored pieces, ${num(sp.store.uses)} uses`),
+    tile('Shared text saves', shared.value, shared.note),
     tile('Server process', `${r.cpu_percent}% CPU`, `${r.memory_bytes ? fmtBytes(r.memory_bytes) : '-'} memory, up ${ago(r.uptime_s)}`),
     tile('Text cache', pct(r.cache.hit_rate), `${fmtBytes(r.cache.bytes)} of ${fmtBytes(r.cache.max_bytes)} used`),
     tile('Index queue', `${num(r.queue.waiting)} waiting`, `${r.queue.indexing} indexing, ${r.queue.search_building} building search`));
@@ -80,8 +90,7 @@ function view(s) {
       h('p', { class: 'muted' }, `cpinfo-owl v${r.version}. On because CPV_DEV_PAGE is set. Counts only: no addresses, names or ids. `
         + 'Refreshes every 10 seconds.')),
     tiles,
-    section('Space', `Everything in the data folder: ${fmtBytes(sp.total)}. Each text is stored once; entries count their text whole, `
-      + `so the sharing saves ${fmtBytes(shared)} on top of the sizes below.`,
+    section('Space', `Everything in the data folder: ${fmtBytes(sp.total)}. Each text is stored once: ${shared.storeNote}.`,
     stack,
     h('div', { class: 'dev-cols' },
       table([['Part', (p) => h('span', {}, h('i', { class: `dev-swatch p${p.i % 8}` }), p.part)], ['Size', (p) => fmtBytes(p.bytes), true],

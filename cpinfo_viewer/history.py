@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Callable, Iterable, Iterator
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import sectionstore
+from . import hcp, sectionstore
 
 DB_NAME = "history.cpview.db"
 LABEL = "Logs history"
@@ -372,10 +372,8 @@ def hcp_charts(lines, ctx: Ctx, out: Out) -> None:
     first label a value; every later one is a delta added to the previous point (series run backwards in time).
     Boot time profiling is not a time series (x is elapsed seconds) and is left out. The report's timeline items
     become events."""
-    text = "\n".join(lines)
-    try:
-        d = json.loads(text[text.index("{"): text.rindex("}") + 1])
-    except ValueError:
+    d = hcp.parse("\n".join(lines))
+    if d is None:
         return
     for mem in d.get("members") or []:
         for pk, p in ((mem.get("charts") or {}).get("products") or {}).items():
@@ -693,20 +691,243 @@ def fwm_blocked(lines, ctx: Ctx, out: Out) -> None:
                 _event(out, t, "fwm", "blocked handler", f"{secs} s")
 
 
+# ---------------------------------------------------------------- SmartEvent / log server / management logs
+ISO_LINE = re.compile(r"^(\d{4})-(\d\d)-(\d\d)[T ](\d\d):(\d\d):(\d\d)[,.]\d+\s+(\w+)\s+(.*)$")
+SOLR_REQ = re.compile(r"\[(\w+?)(?:_\d+)?\]\s+webapp=\S+\s+path=(\S+).*?\bstatus=(\d+)\s+QTime=(\d+)")
+SOLR_EVENTS = [("solr start", re.compile(r"SolrDispatchFilter\.init|Logging initialized")),
+               ("core load", re.compile(r"Loading core|CoreContainer\.load"))]
+DOMAIN = re.compile(r"/customers/([^/]+)/")
+
+
+def _iso(m: re.Match, tz: tzinfo) -> int | None:
+    y, mo, d, hh, mi, ss = (int(x) for x in m.groups()[:6])
+    return _epoch(y, mo, d, hh, mi, ss, tz)
+
+
+def _domain(path: str) -> str:
+    """'<domain> ' for a log under an MDS domain's folder, else ''."""
+    m = DOMAIN.search(path)
+    return m.group(1) + " " if m else ""
+
+
+def solr(lines, ctx: Ctx, out: Out) -> None:
+    """solr.log: requests per minute per core and handler (solr_requests: count, average and highest QTime ms,
+    errors = status not 0), and as events Solr starts, core loads and ERROR lines (per minute and template)."""
+    req: dict[tuple[int, str], list] = {}
+    errs: Counter = Counter()
+    for ln in lines:
+        m = ISO_LINE.match(ln)
+        if not m or (t := _iso(m, ctx.tz)) is None:
+            continue
+        level, rest = m.group(7), m.group(8)
+        minute = t // 60 * 60
+        if (r := SOLR_REQ.search(rest)):
+            a = req.setdefault((minute, f"{r.group(1)} {r.group(2)}"), [0, 0, 0, 0])
+            q = int(r.group(4))
+            a[0] += 1; a[1] += q; a[2] = max(a[2], q); a[3] += r.group(3) != "0"
+        elif level == "ERROR":
+            msg = rest.split(" - ", 1)[-1]
+            errs[(minute, _template(msg))] += 1
+        else:
+            kind = next((k for k, rx in SOLR_EVENTS if rx.search(rest)), None)
+            if kind:
+                _event(out, t, "solr", kind, rest.split(" - ", 1)[-1])
+    for (t, series), (n, qsum, qmax, bad) in sorted(req.items()):
+        out.add("solr_requests", {"Timestamp": t, "series": series, "count": n, "qtime_avg": round(qsum / n, 1),
+                                  "qtime_max": qmax, "errors": bad}, "series")
+    for (t, tmpl), n in sorted(errs.items()):
+        _event(out, t, "solr", "solr error", tmpl, n)
+
+
+def _int(s: str | None) -> int | None:
+    try:
+        return int(float(s)) if s not in (None, "") else None
+    except ValueError:
+        return None
+
+
+def journal(lines, ctx: Ctx, out: Out) -> None:
+    """journal.csv (the log server's query journal): one rfl_queries row per Response, with its client and the
+    total, response, RFL and Solr times (ms) and the result count."""
+    rows = csv.reader(lines)
+    head = next(rows, None)
+    if not head:
+        return
+    col = {c.strip(): i for i, c in enumerate(head)}
+    def get(r, name):
+        i = col.get(name)
+        return r[i] if i is not None and i < len(r) else None
+    for r in rows:
+        if get(r, "Type") != "Response" or not (m := re.match(r"(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)", get(r, "Time") or "")):
+            continue
+        t = _epoch(*(int(x) for x in m.groups()), ctx.tz)
+        if t is None:
+            continue
+        out.add("rfl_queries", {"Timestamp": t, "client": get(r, "Client") or "", "total_ms": _int(get(r, "Total Time (ms)")),
+                                "response_ms": _int(get(r, "Response Time (ms)")), "rfl_ms": _int(get(r, "RFL Total Time (ms)")),
+                                "solr_ms": _int(get(r, "Solr Total Time (ms)")), "results": _int(get(r, "Solr Results Number"))},
+                "client")
+
+
+SQL_DURATION = re.compile(r"SQL Query duration: (\d+) ms")
+
+
+def smartview_sql(lines, ctx: Ctx, out: Out) -> None:
+    """smartview-service.log: SQL queries per minute (smartview_sql: count, average and highest ms)."""
+    per: dict[int, list] = {}
+    for ln in lines:
+        m = ISO_LINE.match(ln)
+        if not m or not (d := SQL_DURATION.search(m.group(8))) or (t := _iso(m, ctx.tz)) is None:
+            continue
+        a = per.setdefault(t // 60 * 60, [0, 0, 0])
+        ms = int(d.group(1))
+        a[0] += 1; a[1] += ms; a[2] = max(a[2], ms)
+    for t, (n, s, mx) in sorted(per.items()):
+        out.add("smartview_sql", {"Timestamp": t, "count": n, "ms_avg": round(s / n, 1), "ms_max": mx})
+
+
+RFL_KINDS = [("solr shard unreachable", re.compile(r"ping failed for server.*?IP Address: \[([^\]]*)\]")),
+             ("sic cert invalid", re.compile(r"certificate", re.I)),
+             ("log server request failed", re.compile(r"Error while handling request(?: to \[([^\]]*)\])?"))]
+
+
+def rfl_errors(lines, ctx: Ctx, out: Out) -> None:
+    """RFL.log ERROR lines as events, counted per minute: an unreachable Solr shard (its IP), an invalid
+    certificate, a failed request to a log server; any other ERROR per minute and message template."""
+    n: Counter = Counter()
+    for ln in lines:
+        m = ISO_LINE.match(ln)
+        if not m or m.group(7) != "ERROR" or (t := _iso(m, ctx.tz)) is None:
+            continue
+        msg = m.group(8).split(" - ", 1)[-1]
+        for kind, rx in RFL_KINDS:
+            if (k := rx.search(msg)):
+                n[(t // 60 * 60, kind, (k.group(1) or "") if k.groups() else "")] += 1
+                break
+        else:
+            n[(t // 60 * 60, "rfl error", _template(msg))] += 1
+    for (t, kind, detail), c in sorted(n.items()):
+        _event(out, t, "rfl", kind, detail, c)
+
+
+def se_blocked(lines, ctx: Ctx, out: Out) -> None:
+    """cpsead.elg / cpsemd.elg: "A handler [...] blocked for N seconds" (the SmartEvent daemons stalled), per
+    minute with the longest stall."""
+    src = "cpsemd" if "cpsemd" in ctx.path else "cpsead"
+    per: dict[int, list] = {}
+    for ln in lines:
+        m = FWM_BLOCKED.search(ln)
+        if not m:
+            continue
+        d, mon, hh, mi, ss, secs = m.groups()
+        mo = MON.get(mon)
+        t = _epoch(year_for(mo, ctx.ref), mo, int(d), int(hh), int(mi), int(ss), ctx.tz) if mo else None
+        if t is not None:
+            a = per.setdefault(t // 60 * 60, [0, 0])
+            a[0] += 1; a[1] = max(a[1], int(secs))
+    for t, (c, mx) in sorted(per.items()):
+        _event(out, t, src, "blocked handler", f"max {mx} s", c)
+
+
+ELG_STAMP = r"\[(\d{1,2}) (\w{3})\s+(\d{1,2}):(\d\d):(\d\d)\]"
+READ_RATE = re.compile(ELG_STAMP + r" Files read rate \[([^\]]+)\] : Current=(\d+) Avg=(\d+)")
+EXPORT_RATE = re.compile(ELG_STAMP + r" refreshCpViewData::.*?Exporter: ([^,]+), .*?Rate: (\d+) logs/sec, Size: (\d+) bytes/sec"
+                         r"(?:, Logs in this interval: (\d+))?")
+
+
+def indexer_rates(lines, ctx: Ctx, out: Out) -> None:
+    """log_indexer.elg: the indexer's file read rate per log type (indexer_rate: current, average), and Log
+    Exporter targets' rates (exporter_rate: logs/s, bytes/s), the last value of each minute. Under an MDS
+    domain, the names start with the domain."""
+    dom = _domain(ctx.path)
+    last: dict[tuple[str, int, str], dict] = {}
+    for ln in lines:
+        m = READ_RATE.search(ln) or EXPORT_RATE.search(ln)
+        if not m:
+            continue
+        d, mon, hh, mi, ss = m.groups()[:5]
+        mo = MON.get(mon)
+        t = _epoch(year_for(mo, ctx.ref), mo, int(d), int(hh), int(mi), 0, ctx.tz) if mo else None
+        if t is None:
+            continue
+        if m.re is READ_RATE:
+            last[("indexer_rate", t, dom + m.group(6))] = {"current": int(m.group(7)), "avg": int(m.group(8))}
+        else:
+            last[("exporter_rate", t, dom + m.group(6).strip())] = {"logs_s": int(m.group(7)), "bytes_s": int(m.group(8)),
+                                                                     "logs_interval": int(m.group(9)) if m.group(9) else None}
+    for (table, t, name), v in sorted(last.items()):
+        ident = "log" if table == "indexer_rate" else "exporter"
+        out.add(table, {"Timestamp": t, ident: name, **v}, ident)
+
+
+def rad_flows(lines, ctx: Ctx, out: Out) -> None:
+    """rad_flows.csv (the Resource Advisor daemon's cloud lookups): one row per flow, with its service, whether
+    it failed, its duration, the curl time and retries, and the flows active then."""
+    rows = csv.DictReader(lines)
+    for r in rows:
+        stamp = (r.get("timestamp") or "").split(":", 1)[0]
+        if not stamp.isdigit():
+            continue
+        def f(k):
+            try:
+                return float(r.get(k) or "")
+            except ValueError:
+                return None
+        out.add("rad_flows", {"Timestamp": int(stamp), "service": r.get("service") or "",
+                              "error": int((r.get("flow_status") or "") != "Success"), "duration_s": f("flow_duration"),
+                              "curl_s": f("curl_total_time"), "retries": _int(r.get("curl_nretries")),
+                              "active": _int(r.get("active_flows")), "error_msg": (r.get("error_msg") or "")[:200]},
+                "service")
+
+
+TX_LINE = re.compile(r"^(\d\d)/(\d\d)/(\d{4}) (\d\d):(\d\d):(\d\d),\d+ (\S+) (.*)$")
+TX_LOCK = re.compile(r"Lock was acquired while transaction was active\. method:(\S+)")
+
+
+def tx_locks(lines, ctx: Ctx, out: Out) -> None:
+    """incorrect-tx-locks.elg / inactive-tx.elg: management transaction warnings per hour, the locks by method
+    (most are one method repeating), the transactions that never touched the database as one count."""
+    n: Counter = Counter()
+    for ln in lines:
+        m = TX_LINE.match(ln)
+        if not m:
+            continue
+        d, mo, y, hh, mi, ss, abbr, msg = m.groups()
+        try:
+            wall = datetime(int(y), int(mo), int(d), int(hh), int(mi), int(ss))
+        except ValueError:
+            continue
+        t = int(wall.replace(tzinfo=_pg_zone(abbr, wall, ctx.tz)).timestamp())
+        if (k := TX_LOCK.search(msg)):
+            n[(t // 3600 * 3600, "lock in transaction", k.group(1))] += 1
+        elif "Transaction ended with no actual database access" in msg:
+            n[(t // 3600 * 3600, "transaction without database access", "")] += 1
+    for (t, kind, detail), c in sorted(n.items()):
+        _event(out, t, "transactions", kind, detail, c)
+
+
 CONVERTERS: list[tuple[re.Pattern, Callable]] = [
     (re.compile(r"(^|/)sar\d\d$|sar_all_days_.*\.txt$|^sar$"), sar),
     (re.compile(r"/fw1/log/api\.csv(\.\d+)?$|(^|/)api\.csv(\.\d+)?$"), api_csv),
-    (re.compile(r"(^|/)(cpm\.elg|smartview\.log|RFL\.log)(\.\d+)?$", re.I), java_heap),
-    (re.compile(r"(^|/)(cpwd|fwd)\.elg(\.\d+)?$|(^|/)usermode$"), events),
+    (re.compile(r"(^|/)(cpm\.elg|smartview\.log|RFL\.log)(\.\d+| \(debug [^)]*\))?$", re.I), java_heap),
+    (re.compile(r"(^|/)(cpwd|fwd)\.elg(\.\d+| \(debug [^)]*\))?$|(^|/)usermode$"), events),
     (re.compile(r"(^|/)spike_detective\.csv[^/]*$"), spikes),
     (re.compile(r"/hcp_report_[^/]*\.d/results/sample\.js$|(^|/)results/sample\.js$"), hcp_charts),
     (re.compile(r"(^|/)var/log/messages(\.\d+)?$"), messages),
-    (re.compile(r"(^|/)install_policy\.elg(\.\d+)?$"), install_mgmt),
+    (re.compile(r"(^|/)install_policy\.elg(\.\d+| \(debug [^)]*\))?$"), install_mgmt),
     (re.compile(r"(^|/)install_policy_history[^/]*\.elg$"), install_gw),
     (re.compile(r"show_failover\)?$|(^|/)sp_failover_data$"), failovers),
-    (re.compile(r"(^|/)postgres\.elg(\.\d+)?$"), postgres),
+    (re.compile(r"(^|/)postgres\.elg(\.\d+| \(debug [^)]*\))?$"), postgres),
     (re.compile(r"^Dmesg output$"), dmesg),
-    (re.compile(r"(^|/)fwm\.elg(\.\d+)?$"), fwm_blocked),
+    (re.compile(r"(^|/)fwm\.elg(\.\d+| \(debug [^)]*\))?$"), fwm_blocked),
+    (re.compile(r"(^|/)solr\.log(\.\d+)?$"), solr),
+    (re.compile(r"(^|/)journal\.csv(\.\d+)?$"), journal),
+    (re.compile(r"(^|/)smartview-service\.log(\.\d+)?$"), smartview_sql),
+    (re.compile(r"(^|/)RFL\.log(\.\d+| \(debug [^)]*\))?$"), rfl_errors),
+    (re.compile(r"(^|/)cpse(ad|md)\.elg(\.\d+)?$"), se_blocked),
+    (re.compile(r"(^|/)log_indexer\.elg(\.\d+)?$"), indexer_rates),
+    (re.compile(r"(^|/)rad_flows\.csv(\.\d+)?$"), rad_flows),
+    (re.compile(r"(^|/)(incorrect-tx-locks|inactive-tx)\.elg(\.\d+)?$"), tx_locks),
 ]
 SGM = re.compile(r"/cpdata_collector_sp/(SGM_\d+_\d+)/")
 
@@ -812,15 +1033,14 @@ def build(idx, extras_dir: Path, facts: dict, progress: Callable[[float], None] 
         tmp = Out()
         path_events(path, Ctx(tz, ref, path), tmp)
         _merge(out, tmp, seen.setdefault((id(out), "path:" + path), Counter()))
-        fn = next((f for rx, f in CONVERTERS if rx.search(path)), None)
-        if fn is not None and s.end > s.start:
-            todo.append((s, path, fn, out))
+        if s.end > s.start:          # every converter whose path matches (RFL.log: heap lines and errors)
+            todo += [(s, path, f, out) for rx, f in CONVERTERS if rx.search(path)]
     total = sum(s.end - s.start for s, *_ in todo) or 1
     done = 0
     for s, path, fn, out in todo:
         tmp = Out()
         fn(strip_banner(_lines(idx, s)), Ctx(tz, ref, path, boot), tmp)
-        _merge(out, tmp, seen.setdefault((id(out), path), Counter()))
+        _merge(out, tmp, seen.setdefault((id(out), path, fn.__name__), Counter()))
         done += s.end - s.start
         if progress:
             progress(done / total)

@@ -196,6 +196,72 @@ def _series_cached(db_s: str, _mtime: float, table: str, y: str, x: str, identif
             "downsampled": downsampled, "series": out}
 
 
+def moment(db: Path, tables: list[str], t: int) -> dict:
+    """The console view: every column of each table at one moment. at is the last sample at or before t (the first
+    one when t is earlier), prev and next the samples around it; each table gives its rows from its own last sample
+    at or before at (its at says which), enum values resolved."""
+    s = _schema(db)
+    for name in tables:
+        if name not in s["tables"]:
+            raise KeyError(f"No table {name!r} in this CPView database")
+    con = _connect(db)
+    try:
+        def one(sql: str, *args):
+            r = con.execute(sql, args).fetchone()
+            return r[0] if r else None
+        valid = s["samples"] > 0
+        src = "VALID" if valid else f'"{tables[0]}"' if tables else None
+        at = None
+        if src:
+            at = one(f"select max(Timestamp) from {src} where Timestamp <= ?", int(t))
+            if at is None:
+                at = one(f"select min(Timestamp) from {src}")
+        out = []
+        for name in tables:
+            meta = s["tables"][name]
+            cols = [c["name"] for c in meta["columns"]]
+            enum = [c["enum"] for c in meta["columns"]]
+            tat = one(f'select max(Timestamp) from "{name}" where Timestamp <= ?', at) if at is not None else None
+            if tat is None:
+                tat = one(f'select min(Timestamp) from "{name}"')
+            q = ", ".join(f'"{c}"' for c in cols) or "1"
+            rows = [[s["ref"].get(v, v) if e else v for v, e in zip(r, enum)]
+                    for r in con.execute(f'select {q} from "{name}" where Timestamp = ? order by rowid', (tat,))]
+            out.append({"name": name, "at": tat, "columns": cols, "rows": rows})
+        prev = one(f"select max(Timestamp) from {src} where Timestamp < ?", at) if at is not None else None
+        nxt = one(f"select min(Timestamp) from {src} where Timestamp > ?", at) if at is not None else None
+    finally:
+        con.close()
+    return {"at": at, "prev": prev, "next": nxt, "tables": out}
+
+
+def any_set(db: Path, table: str, column: str) -> bool:
+    """Whether a column holds a non-zero, non-empty value in any sample."""
+    s = _schema(db)
+    t = s["tables"].get(table)
+    if t is None or not any(c["name"] == column for c in t["columns"]):
+        return False
+    con = _connect(db)
+    try:
+        return con.execute(f'select 1 from "{table}" where "{column}" is not null and "{column}" not in (0, \'\', \'0\') '
+                           'limit 1').fetchone() is not None
+    finally:
+        con.close()
+
+
+def max_of(db: Path, table: str, column: str) -> int:
+    """The largest whole number a column ever held (0 when none, or no such column)."""
+    t = _schema(db)["tables"].get(table)
+    if t is None or not any(c["name"] == column for c in t["columns"]):
+        return 0
+    con = _connect(db)
+    try:
+        row = con.execute(f'select max(cast("{column}" as integer)) from "{table}" where "{column}" is not null').fetchone()
+    finally:
+        con.close()
+    return int(row[0]) if row and row[0] is not None else 0
+
+
 def _natural(s: str):
     return [int(p) if p.isdigit() else p.lower() for p in re.split(r"(\d+)", s)]
 

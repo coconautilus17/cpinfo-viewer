@@ -114,7 +114,7 @@ def test_unpack_nested_shares_the_budget(tmp_path):
     # an archive inside the archive may not expand past the outer archive's ratio budget (no ratio x ratio)
     inner = io.BytesIO()
     with tarfile.open(fileobj=inner, mode="w:gz") as tf:
-        data = b"\0" * (4 * 1024 * 1024)
+        data = b"A" * (4 * 1024 * 1024)       # NUL runs are free (padded logs), so the bomb is text
         ti = tarfile.TarInfo("opt/CPrt-R82/log/big.log"); ti.size = len(data)
         tf.addfile(ti, io.BytesIO(data))
     outer = tmp_path / "a.tar"
