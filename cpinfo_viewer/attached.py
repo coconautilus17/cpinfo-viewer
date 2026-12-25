@@ -12,7 +12,7 @@ import zlib
 from pathlib import Path
 
 from . import logsources
-from . import nul
+from . import nulruns as nul
 from .formats import CHUNK, RATIO_FLOOR, FormatError, _safe_member_path
 
 FILE_MARK = b"-" * 66          # the parser's embedded-file marker

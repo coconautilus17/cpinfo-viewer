@@ -10,7 +10,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
-from . import nul
+from . import nulruns as nul
 from .config import Settings
 
 CHUNK = 1024 * 1024

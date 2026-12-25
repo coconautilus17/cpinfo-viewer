@@ -73,7 +73,7 @@ def test_a_renamed_machines_old_name_keeps_real_paths(tmp_path, S):
 def test_host_aliases_fact_and_case_join(tmp_path):
     from cpinfo_viewer.library import Library
     from cpinfo_viewer.rules import xmlio
-    from tests.test_nul import STARTER
+    from tests.test_nulruns import STARTER
     lb = Library(Settings(data_dir=tmp_path / "data"), lambda: xmlio.load_dir(STARTER))
     try:
         a = A.da_logs(tmp_path, host="gw-a-1")

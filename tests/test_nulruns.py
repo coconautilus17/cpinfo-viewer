@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from cpinfo_viewer import nul
+from cpinfo_viewer import nulruns as nul
 from cpinfo_viewer import logsources as L
 from cpinfo_viewer.config import Settings
 from cpinfo_viewer.library import Library

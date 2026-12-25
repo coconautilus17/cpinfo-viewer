@@ -23,8 +23,8 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
 
-from . import hcp, mgmtdebug, nul
-from .nul import is_binary
+from . import hcp, mgmtdebug, nulruns as nul
+from .nulruns import is_binary
 from .formats import CHUNK, RATIO_FLOOR, FormatError
 
 FILE_MARK = b"-" * 66
