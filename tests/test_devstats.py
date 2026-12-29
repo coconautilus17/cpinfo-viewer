@@ -36,73 +36,97 @@ def test_off_by_default_404_no_link_nothing_recorded(tmp_path, modern_gz):
     assert not (tmp_path / "data" / devstats.FILE).exists()
 
 
+def _stats(c):
+    r = c.get("/api/dev/stats")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 def test_open_tabs_are_counted_by_heartbeat(tmp_path, monkeypatch):
     with _client(tmp_path, True) as c:
         assert c.get("/api/health").json()["dev"] is True
         for tab in ("tab-one-1234567", "tab-two-1234567", "tab-one-1234567"):
             assert c.post("/api/dev/beat", json={"tab": tab}).status_code == 204
-        s = c.get("/api/dev/stats").json()
-        assert s["browsers"]["open"] == 2
+        assert _stats(c)["browsers"] == 2
         now = time.time()
         monkeypatch.setattr(devstats.time, "time", lambda: now + devstats.TAB_WINDOW_S + 1)
-        assert c.get("/api/dev/stats").json()["browsers"]["open"] == 0
-        assert "tab-one" not in json.dumps(c.get("/api/dev/stats").json())
+        s = _stats(c)
+        assert s["browsers"] == 0 and "tab-one" not in json.dumps(s)
 
 
-def test_added_today_counts_archives_and_single_files_and_kinds(tmp_path, modern_gz):
-    log = tmp_path / "messages.log"
+def test_received_and_added_count_apart(tmp_path, modern_gz):
+    log, bad = tmp_path / "messages.log", tmp_path / "x.tar"
     log.write_text("Dec 23 10:00:00 gw kernel: hello\n" * 20)
-    with _client(tmp_path, True) as c:
-        _upload(c, modern_gz)
-        _upload(c, log)
-        s = c.get("/api/dev/stats").json()
-    today = s["uploads"]["today"]
-    assert today["archives"] == 1 and today["files"] == 1
-    assert today["kinds"].get("cpinfo") == 1 and today["kinds"].get("Log collection (generic)") == 1
-    assert today["generic"] == 1 and today["bytes"] == modern_gz.stat().st_size + log.stat().st_size
-
-
-def test_failures_keep_their_reason(tmp_path):
-    bad = tmp_path / "x.tar"
     bad.write_bytes(b"\0" * 4096)
     with _client(tmp_path, True) as c:
-        _upload(c, bad)
-        s = c.get("/api/dev/stats").json()
-    assert s["uploads"]["today"]["failures"] >= 1
-    assert any(f["reason"] for f in s["uploads"]["recent_failures"])
+        for p in (modern_gz, log, bad):
+            _upload(c, p)
+        s = _stats(c)
+        day = s["days"][-1]
+    assert (day["archives"], day["files"], day["received"]) == (2, 1, 3)
+    assert (day["added"], day["failed"], day["generic"]) == (2, 1, 1)
+    assert day["bytes"] == sum(p.stat().st_size for p in (modern_gz, log, bad))
+    assert [p["what"] for p in s["problems"]] == ["index"] and s["problems"][0]["reason"]
 
 
-def test_requests_searches_and_views_are_timed(tmp_path, modern_gz):
+def test_a_failed_reindex_is_a_problem_but_not_a_failed_upload(tmp_path, modern_gz):
     with _client(tmp_path, True) as c:
         e = _upload(c, modern_gz)
-        c.get(f"/api/entries/{e['id']}/tree")
+        devstats.current.on_action("index", e["id"], {}, "broken")
+        s = _stats(c)
+    assert s["days"][-1]["failed"] == 0 and s["problems"][0]["what"] == "re-index"
+
+
+def test_searches_are_timed_and_server_errors_kept(tmp_path, modern_gz):
+    with _client(tmp_path, True) as c:
+        e = _upload(c, modern_gz)
         for mode in ("word", "contains", "regex"):
             assert c.get(f"/api/entries/{e['id']}/search", params={"q": "synthetic", "mode": mode}).status_code == 200
         assert c.get("/api/entries/nope").status_code == 404
-        s = c.get("/api/dev/stats").json()
-    assert {"word", "contains", "regex"} <= set(s["search"]["modes"])
-    assert s["search"]["modes"]["word"]["n"] == 1 and s["search"]["modes"]["word"]["p50_ms"] is not None
-    assert any(r["route"] == "/api/entries/{eid}" and r["4xx"] >= 1 for r in s["requests"]["routes"])
-    assert not any(r["route"].startswith("/api/dev/") for r in s["requests"]["routes"])
-    assert s["use"].get("Viewer (cpinfo opened)") == 1
-    assert sum(m["n"] for m in s["requests"]["per_minute"]) >= 5
+        s = _stats(c)
+        assert s["search"]["n"] == 3 and s["search"]["p50_ms"] is not None and s["search"]["cut"] == 0
+        assert s["problems"] == []
+        devstats.current.server_error("/api/entries/{eid}", "GET", 500)
+        assert _stats(c)["problems"][0]["what"] == "GET /api/entries/{eid}"
 
 
-def test_space_breakdown_and_resources(tmp_path, modern_gz):
+def test_space_by_part_and_what_uploads_cost(tmp_path, modern_gz, monkeypatch):
+    monkeypatch.setattr(devstats.capacity, "SMALLEST", 1)
+    with _client(tmp_path, True) as c:
+        for _ in range(3):
+            _upload(c, modern_gz)
+        for _ in range(100):              # the size line follows the entry's last status change
+            if sum(map(len, devstats.current._peaks.values())) == 3:
+                break
+            time.sleep(0.05)
+        s = _stats(c)
+    sp = s["space"]
+    parts = {p["part"]: p["bytes"] for p in sp["parts"]}
+    assert parts["Uploads"] == 3 * modern_gz.stat().st_size and parts["Section store"] > 0 and parts["Word index"] > 0
+    assert sum(parts.values()) == sp["total"] and len(sp["largest"]) == 3 and s["disk"]["free"] > 0
+    k = next(x for x in sp["capacity"]["kinds"] if x["n"] == 3)
+    assert k["ready_measured"] and k["peak_measured"] and k["peak"] >= k["ready"] > 1
+    assert sp["capacity"]["entries"] == 3 and sp["capacity"]["entry_bytes"] > 0 and sp["capacity"]["jobs"] == 2
+
+
+def test_history_and_problems_survive_a_restart(tmp_path, modern_gz):
+    bad = tmp_path / "x.tar"
+    bad.write_bytes(b"\0" * 4096)
     with _client(tmp_path, True) as c:
         _upload(c, modern_gz)
-        s = c.get("/api/dev/stats").json()
-    parts = {p["part"]: p["bytes"] for p in s["space"]["parts"]}
-    assert parts["Uploads"] == modern_gz.stat().st_size and parts["Section store"] > 0 and parts["Word index"] > 0
-    assert s["space"]["disk"]["free"] > 0 and len(s["space"]["largest"]) == 1
-    assert s["resources"]["uptime_s"] >= 0 and s["resources"]["version"]
-    assert "hit_rate" in s["resources"]["cache"]
+        _upload(c, bad)
+        size = _stats(c)["space"]["total"]
+    with _client(tmp_path, True) as c:
+        days = devstats.current._days
+        assert list(devstats.current._problems)[0]["what"] == "index"
+        assert list(days.values())[-1]["disk_bytes"] == size
+        assert _stats(c)["days"][-1]["archives"] == 2
 
 
-def test_today_survives_a_restart(tmp_path, modern_gz):
+def test_days_from_before_added_was_counted(tmp_path):
+    (tmp_path / "data").mkdir()
+    from datetime import date
+    (tmp_path / "data" / devstats.FILE).write_text(json.dumps(
+        {"days": {date.today().isoformat(): {"archives": 4, "files": 2, "failures": 1, "bytes": 5}}}))
     with _client(tmp_path, True) as c:
-        _upload(c, modern_gz)
-    with _client(tmp_path, True) as c:
-        s = c.get("/api/dev/stats").json()
-    assert s["uploads"]["today"]["archives"] == 1
-    assert s["uploads"]["days"][-1]["archives"] == 1
+        assert _stats(c)["days"][-1]["added"] == 5

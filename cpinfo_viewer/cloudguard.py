@@ -35,6 +35,9 @@ def _template(msg: str) -> str:
     return re.sub(r"\d+", "N", msg)[:200]
 
 
+BUILT_IN = {"OnlineServices"}     # data center objects every management ships with, whether or not it uses CloudGuard
+
+
 def _cpstat(text: list[str]) -> dict:
     counts, tables, cur = {}, [], None
     for x in text:
@@ -77,6 +80,15 @@ def _int(s) -> int | None:
 def _when(m: re.Match) -> str:
     d, mo, yy, hh, mi, ss = m.groups()[:6]
     return f"20{yy}-{mo}-{d} {hh}:{mi}:{ss}"
+
+
+def in_use(f, dg) -> bool:
+    """Whether the upload has a data center to report on: one in cpstat vsec, or in the digest (its objects, or the
+    log's mappings) other than the ones every management ships with."""
+    if any(o["type"] not in BUILT_IN for o in dg.meta["objects"]) or dg.meta["datacenters"]:
+        return True
+    r = report(f, dg)
+    return bool(r and r["datacenters"])
 
 
 def report(f, dg=None) -> dict | None:

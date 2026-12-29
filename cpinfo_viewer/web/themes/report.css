@@ -24,3 +24,8 @@
 [data-theme="report"] .tv { padding-left: 34px; }
 [data-theme="report"] .tv-row .n { border-right: 0; color: var(--muted); }
 [data-theme="report"] .tv-inner { border-left: 1px solid var(--soft); }
+
+/* the mirror view needs the whole width */
+[data-theme="report"] .main-pane:has(> .panes) > * { max-width: none; }
+[data-theme="report"] .pane .tabs { padding-inline: 12px; }
+[data-theme="report"] .pane .toolbar { padding-inline: 12px; }

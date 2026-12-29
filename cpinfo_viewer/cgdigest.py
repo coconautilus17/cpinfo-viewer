@@ -20,6 +20,7 @@ from .perf import ANSI, SRC
 DB_NAME = "cloudguard.db"
 BUILD_LOG = "cloudguard_builds.jsonl"   # one line per build in the data folder: sizes and timings, no names
 DEFAULT_RATE = 35_000_000                # bytes of log a second, measured on 10GB of synthetic log
+SMALL = 20_000_000                       # a log this size reads in under a second: no stage, no note
 MIN_SAMPLE = 50_000_000                  # builds smaller than this say little about speed
 VERSION = 1
 KEEP = 20000          # newest lines without a problem kept per object for its log report; problems are all kept
@@ -456,7 +457,7 @@ def ensure(entry_dir: Path, idx, progress=None, starting=None, log: Path | None 
             path.unlink(missing_ok=True)
         return p["digest"]
     est = estimate(log, p["bytes"]) if log else max(1, round(p["bytes"] / DEFAULT_RATE))
-    if starting:
+    if starting and p["bytes"] > SMALL:
         starting(est)
     tmp = path.with_suffix(".tmp")
     built = build(IndexSrc(idx), tmp, progress, {"log": log, "trigger": trigger, "estimate_s": est} if log else None)

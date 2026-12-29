@@ -43,6 +43,9 @@ export const api = {
       x.send(file);
     });
   },
+  mirrorTime: (a, b, line, offset) => req('GET', '/api/mirror/time?' + q({ a: a.join(':'), b: b.join(':'), line, offset })),
+  mirrorDiff: (a, b, numbers) => req('GET', '/api/mirror/diff?' + q({ a: a.join(':'), b: b.join(':'), numbers: String(numbers) })),
+  caseOf: (id) => req('GET', E(id) + '/case'),
   tree: (id) => req('GET', E(id) + '/tree'),
   section: (id, sid, profile) => req('GET', `${E(id)}/sections/${sid}?` + q({ profile })),
   lines: (id, sid, start, count) => req('GET', `${E(id)}/sections/${sid}/lines?` + q({ start, count })),
@@ -84,6 +87,7 @@ export const api = {
   policy: (id) => req('GET', `${E(id)}/policy`),
   topology: (id, domain) => req('GET', `${E(id)}/topology?` + q({ domain })),
   perfSummary: (id) => req('GET', `${E(id)}/perf-summary`),
+  cloudguardAvailable: (id) => req('GET', `${E(id)}/cloudguard/available`),
   cloudguard: (id) => req('GET', `${E(id)}/cloudguard`),
   cloudguardObjects: (id) => req('GET', `${E(id)}/cloudguard/objects`),
   cloudguardLog: (id, key, f = {}) => req('GET', `${E(id)}/cloudguard/log?` + q({ object: key, problem: f.problem || '', type: f.type || '', how: f.how || '', q: f.q || '', limit: f.limit || 2000 })),

@@ -118,7 +118,7 @@ def test_cpview_series_match_raw_sql(tmp_path):
     dbs = list(SAMPLES.glob("**/*CPViewDB.dat*")) if SAMPLES else []
     if not dbs:
         pytest.skip("no CPView DB sample")
-    db = cpview.prepare(dbs[0], tmp_path)
+    db = cpview.prepare(dbs[0].name, dbs[0], tmp_path, None)
     sch = cpview.schema(db)
     con = sqlite3.connect(db)
     rng = random.Random(3)

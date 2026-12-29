@@ -212,7 +212,9 @@ def collect_vs_parts(m, entry_dir: Path, settings):
             dst = entry_dir / "extras" / e.name
             dst.parent.mkdir(exist_ok=True)
             e.replace(dst)
-            keep.append(dst)
+            if dst not in keep:
+                keep.append(dst)
+            m.origins[e.name] = m.origins[x.name] + inner.origins[e.name]
         x.unlink(missing_ok=True)
     for x, inner, meta in found:
         if meta["vsid"] == 0:

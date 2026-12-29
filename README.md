@@ -48,7 +48,10 @@ on a lab machine or your own computer, so it works the same from Windows, macOS 
 - Large files are handled gracefully: a cpinfo is browsable within seconds, and search turns on while the
   rest of the index is still being built. The progress bar says what it is doing (unpacking, adding logs, reading
   sections...). Text that every cpinfo carries (schema and default files, often the same across versions) is
-  stored once on the server, however many entries hold it.
+  stored once on the server, however many entries hold it. Files that differ in a few lines (the same table
+  after an IPS update, a log that grew) share everything but those lines. The other files of an upload are not kept a
+  second time: their download links read them out of the upload. The first start after an upgrade brings existing
+  entries to this layout in the background, without a new index.
 
 ## Run it
 
@@ -203,6 +206,10 @@ on their own.
   (VS0), and each domain or VS (navigator, search and topology follow). A full VS cpinfo taken by hand
   (`vsenv <id>`, then `cpinfo`) and uploaded on its own joins its box's VS0 entry (same host, box and device list,
   within 7 days); **Detach** makes it its own entry again.
+- **Cases**: cpinfos with the same case number can be switched from the viewer (the search and open files stay), or
+  opened together: one search over every machine, with the hostname on each result and tab.
+- **Split view**: two files side by side with one find box, scrolling together by time (any two log formats, with a
+  clock difference if needed) or by line with the differences marked. Double-click marks a word everywhere.
 - **Log collections**: **Add logs** to a cpinfo, or upload one on its own (a **Logs only** entry; with a case number
   that already has an entry, it is added to that entry instead): SmartEventCollectLogs
   (under `/SmartEventCollectLogs/`), `api status -s`, the CPUSE Deployment Agent logs, `cpm_doctor`, `sho_debug.sh`,
@@ -348,7 +355,7 @@ cpm_doctor, mgmt_debug, cgcontroller_info and others), and what is not covered y
 | `CPV_RETENTION_DAYS` | `15` | Delete cpinfos this many days after they were added (`0` keeps them forever). **Keep** in the Library pins one |
 | `CPV_DEBUG` | off | `1` starts in debug mode: failures in the action log and in error answers are verbose (also switchable in the Library's Action log) |
 | `CPV_WATCHDOG_SECONDS` | `30` | Restart the server when it stops responding this long, and report it (`0` turns the watchdog off) |
-| `CPV_DEV_PAGE` | off | `1` adds a **Dev** page: space (the data folder by part, and what storing shared text once saves), the server's CPU and memory, open browsers (a count, no addresses), uploads per day (archives, single files apart), failures, speed and how often each view is used |
+| `CPV_DEV_PAGE` | off | `1` adds a **Dev** page for whoever runs the server: open browsers (a count, no addresses), the index queue, CPU and memory with the index workers, free disk, search times, the last failures, the data folder by part, 30 days of size and uploads, and a capacity calculator (what an upload of a given size and kind takes, and the partition a team needs) |
 
 ## Profiles
 

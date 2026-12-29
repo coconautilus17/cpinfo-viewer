@@ -47,3 +47,7 @@
 /* night: a faint CRT scanline over the text panes (after ThreeUI's CRT screens; pure CSS, no WebGL) */
 [data-theme="console"][data-mode="night"] .content, [data-theme="console"][data-mode="night"] .nav-scroll {
   background-image: repeating-linear-gradient(to bottom, transparent 0 2px, color-mix(in srgb, var(--ink) 4%, transparent) 2px 3px); }
+
+/* the mirror view */
+[data-theme="console"] .pane { gap: 14px; }
+[data-theme="console"] .mirror-bar { border: 0; padding: 0 12px; background: none; }

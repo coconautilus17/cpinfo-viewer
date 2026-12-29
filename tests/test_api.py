@@ -973,6 +973,71 @@ def test_cloudguard_first_open_builds_in_the_background_with_an_estimate(client,
     assert recs[-1]["trigger"] == "open"
 
 
+def _cg_entry(client, modern_info, tmp_path, *parts, forget=True):
+    info = tmp_path / "cg.info"
+    info.write_text(modern_info.read_text() + "\n" + "\n".join(parts))
+    e = _upload(client, info)
+    db = Path(client.app.state.settings.data_dir) / "cpinfos" / e["id"] / "cloudguard.db"
+    if forget:
+        db.unlink(missing_ok=True)          # as for an entry indexed before the digest
+    return e["id"], db
+
+
+def test_cloudguard_is_not_offered_for_the_built_in_data_center_alone(client, modern_info, tmp_path):
+    from tests.test_cgobjects import BANNER, cms, prop
+    builtin = (BANNER.format("/opt/CPsuite-R82/fw1/conf/cmsDump.C") + "(\n"
+               + cms("Online Services", "0AA95E19-94A7-4E94-A1C1-7115C6187C61", "OnlineServices", prop("Use Online Services", "USE", "1")) + ")\n")
+    start = (BANNER.format("/opt/CPsuite-R82/fw1/log/cloud_proxy.elg")
+             + "24/12/26 19:46:05,000  INFO datacenter.service.CMSProxyImpl [qtp-1-1]: WebService started\n")
+    eid, _ = _cg_entry(client, modern_info, tmp_path, builtin, start)
+    assert client.get(f"/api/entries/{eid}/cloudguard/available").json() == {"available": False, "first_read": False}
+
+
+def test_cloudguard_is_offered_with_a_real_data_center(client, modern_info, tmp_path):
+    from tests.test_cgobjects import CMS, PROXY
+    eid, _ = _cg_entry(client, modern_info, tmp_path, CMS, PROXY)
+    assert client.get(f"/api/entries/{eid}/cloudguard/available").json() == {"available": True, "first_read": False}
+
+
+def test_cloudguard_check_never_reads_a_big_log(client, modern_info, tmp_path, monkeypatch):
+    from cpinfo_viewer import cgdigest
+    from tests.test_cgobjects import CMS, PROXY
+    eid, db = _cg_entry(client, modern_info, tmp_path, CMS, PROXY)
+    monkeypatch.setattr(cgdigest, "SMALL", 10)
+    assert client.get(f"/api/entries/{eid}/cloudguard/available").json() == {"available": True, "first_read": True}
+    assert not db.exists()
+
+
+def test_cloudguard_absent_without_its_files(client, modern_info):
+    e = _upload(client, modern_info)
+    assert client.get(f"/api/entries/{e['id']}/cloudguard/available").json() == {"available": False, "first_read": False}
+
+
 def test_cloudguard_objects_absent(client, modern_info):
     e = _upload(client, modern_info)
     assert client.get(f"/api/entries/{e['id']}/cloudguard/objects").json() == {"available": False}
+
+
+def test_case_lists_the_entries_with_the_same_case_number(client, modern_info, tmp_path):
+    def up(case, name):
+        p = tmp_path / name
+        p.write_text(modern_info.read_text())
+        e = _upload(client, p)
+        client.patch(f"/api/entries/{e['id']}", json={"case_number": case})
+        return e["id"]
+    a, b, other, none = up("6-000 1", "a.info"), up("6-0001", "b.info"), up("6-0002", "c.info"), up("", "d.info")
+    r = client.get(f"/api/entries/{a}/case").json()
+    assert {x["id"] for x in r["entries"]} == {a, b} and r["entries"][0]["id"] == a      # the asked entry comes first
+    assert set(r["entries"][0]) == {"id", "hostname", "name", "type", "date", "kind", "status"}
+    assert client.get(f"/api/entries/{none}/case").json() == {"case_number": "", "entries": []}
+    assert len(client.get(f"/api/entries/{other}/case").json()["entries"]) == 1
+
+
+def test_mirror_follows_and_compares_two_entries(client, modern_info):
+    a, b = _upload(client, modern_info)["id"], _upload(client, modern_info)["id"]
+    sid = next(s["id"] for s in client.get(f"/api/entries/{a}/tree").json() if s["id"] is not None)
+    assert client.get("/api/mirror/diff", params={"a": f"{a}:{sid}", "b": f"{b}:{sid}"}).json() == {"blocks": [], "too_big": False}
+    r = client.get("/api/mirror/time", params={"a": f"{a}:{sid}", "b": f"{b}:{sid}", "line": 1}).json()
+    assert set(r) >= {"time", "line"}
+    assert client.get("/api/mirror/diff", params={"a": "x", "b": f"{b}:1"}).status_code == 400
+    assert client.get("/api/mirror/diff", params={"a": f"{a}:999999", "b": f"{b}:1"}).status_code == 404

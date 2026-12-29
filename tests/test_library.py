@@ -42,9 +42,111 @@ def test_upload_indexes_to_ready(lib, modern_gz):
 def test_tar_extras_listed(lib, modern_tar_gz):
     e = lib.wait(_upload(lib, modern_tar_gz).id, 30)
     assert e.status == "ready" and e.extras == ["x_migrate_export_out.tgz"]
-    assert lib.extra_path(e.id, "x_migrate_export_out.tgz").read_bytes() == b"not a real export"
+    with lib.open_extra(e.id, "x_migrate_export_out.tgz") as (f, size):
+        assert f.read() == b"not a real export" and size == 17
     with pytest.raises(KeyError):
-        lib.extra_path(e.id, "../../library.db")
+        lib.open_extra(e.id, "../../library.db").__enter__()
+
+
+def _cpv_sqlite(path):
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.executescript("create table VALID(Timestamp integer primary key); insert into VALID values (1);"
+                      "create table cpview_ref_table(seq integer primary key, val text)")
+    con.close()
+    return path.read_bytes()
+
+
+def _bundle_of(path, members):
+    import tarfile
+    with tarfile.open(path, "w:gz") as tf:
+        for name, data in members:
+            ti = tarfile.TarInfo(name)
+            ti.size = len(data)
+            tf.addfile(ti, io.BytesIO(data))
+    return path
+
+
+def test_extras_are_not_kept_twice(lib, modern_info, tmp_path):
+    """The upload holds every extra: none is kept beside it, except a packed CPView database until its charts are
+    opened; then the unpacked one stays and the packed one goes. All of them can still be downloaded."""
+    import gzip
+    db = _cpv_sqlite(tmp_path / "x.db")
+    gz = gzip.compress(db)
+    t = _bundle_of(tmp_path / "gw.info.tar.gz", [("gw.info", modern_info.read_bytes()), ("log/cpm.elg.1", b"x" * 5000),
+                                                 ("gw.CPViewDB.dat.gz", gz)])
+    e = lib.wait_search(_upload(lib, t).id, 30)
+    d = lib.entry_dir(e.id)
+    assert e.extras == ["cpm.elg.1", "gw.CPViewDB.dat.gz"] and e.cpview == ["gw.CPViewDB.dat.gz"]
+    assert [p.name for p in (d / "extras").iterdir()] == ["gw.CPViewDB.dat.gz"]
+    out = lib.cpview_db(e.id, "gw.CPViewDB.dat.gz")
+    assert out.read_bytes() == db and not any((d / "extras").iterdir())
+    assert lib.cpview_db(e.id, "gw.CPViewDB.dat.gz") == out
+    for name, data in (("cpm.elg.1", b"x" * 5000), ("gw.CPViewDB.dat.gz", gz)):
+        with lib.open_extra(e.id, name) as (f, size):
+            assert f.read() == data and size == len(data)
+    assert lib.get(e.id).disk_bytes == lib._disk(d)
+    out.unlink()                                      # lost both copies: unpacked from the upload again
+    assert lib.cpview_db(e.id, "gw.CPViewDB.dat.gz").read_bytes() == db
+    lib.reindex(e.id)
+    lib.wait_search(e.id, 30)
+    assert lib.cpview_db(e.id, "gw.CPViewDB.dat.gz").read_bytes() == db
+
+
+@pytest.mark.parametrize("packed", [False, True])
+def test_cpview_upload_is_not_copied(lib, tmp_path, packed):
+    import gzip
+    db = _cpv_sqlite(tmp_path / "x.db")
+    p = tmp_path / ("gw.CPViewDB.dat" + (".gz" if packed else ""))
+    p.write_bytes(gzip.compress(db) if packed else db)
+    e = lib.wait(_upload(lib, p).id, 30)
+    d = lib.entry_dir(e.id)
+    assert e.kind == "cpview" and not (d / "extras").exists()
+    out = lib.cpview_db(e.id, p.name)
+    assert out.read_bytes() == db and (out == lib.original_path(e.id)) == (not packed)
+    with lib.open_extra(e.id, p.name) as (f, _):
+        assert f.read() == p.read_bytes()
+
+
+def test_log_collection_leaves_no_copies(lib, tmp_path):
+    t = _bundle_of(tmp_path / "logs.tgz", [("var/log/messages", b"Jan  1 10:00:00 2026 gw kernel: up\n" * 50)])
+    e = lib.wait_search(_upload(lib, t).id, 30)
+    d = lib.entry_dir(e.id)
+    assert e.kind == "collection" and e.status == "ready"
+    assert not [p for p in d.rglob("messages")]
+
+
+def test_tidy_older_entries(tmp_path, modern_info):
+    """An entry indexed by an earlier version kept every extra (and a collection's, listed nowhere): the next start
+    removes the unlisted ones and those the upload holds, byte for byte; a listed one that differs stays."""
+    import gzip
+    rs = xmlio.load_dir(STARTER)
+    s = Settings(data_dir=tmp_path / "data")
+    lb = Library(s, lambda: rs)
+    db = _cpv_sqlite(tmp_path / "x.db")
+    t = _bundle_of(tmp_path / "gw.info.tar.gz", [("gw.info", modern_info.read_bytes()), ("log/cpm.elg.1", b"x" * 5000),
+                                                 ("other.elg", b"y" * 5000), ("gw.CPViewDB.dat.gz", gzip.compress(db))])
+    e = lb.wait_search(_upload(lb, t).id, 30)
+    d = lb.entry_dir(e.id)
+    lb.cpview_db(e.id, "gw.CPViewDB.dat.gz")
+    lb.close()
+    (d / "extras.json").unlink()                                   # as the earlier version left it
+    (d / "extras").mkdir(exist_ok=True)
+    (d / "extras" / "cpm.elg.1").write_bytes(b"x" * 5000)
+    (d / "extras" / "other.elg").write_bytes(b"changed!!!" * 500)  # not what the upload holds
+    (d / "extras" / "gw.CPViewDB.dat.gz").write_bytes(gzip.compress(db))
+    (d / "extras" / "left.log").write_bytes(b"z" * 100)            # listed nowhere
+    lb = Library(s, lambda: rs)
+    try:
+        lb.wait_tidy(30)
+        assert sorted(p.name for p in (d / "extras").iterdir()) == ["other.elg"]
+        assert lb.cpview_db(e.id, "gw.CPViewDB.dat.gz").read_bytes() == db
+        for name, data in (("cpm.elg.1", b"x" * 5000), ("other.elg", b"changed!!!" * 500)):
+            with lb.open_extra(e.id, name) as (f, _):
+                assert f.read() == data
+        assert lb.get(e.id).disk_bytes == lb._disk(d)
+    finally:
+        lb.close()
 
 
 def test_meta_json_written_and_updated(lib, modern_info):
@@ -441,7 +543,36 @@ def test_unpacking_reports_progress_by_bytes(tmp_path, modern_gz):
     from cpinfo_viewer.formats import materialize
     big = tmp_path / "big.info.gz"
     import gzip
-    big.write_bytes(gzip.compress(gzip.decompress(modern_gz.read_bytes()) * 40, 1))
+    import os
+    big.write_bytes(gzip.compress(gzip.decompress(modern_gz.read_bytes()) + os.urandom(2_000_000).hex().encode(), 1))
     seen = []
     materialize(big, tmp_path / "e", Settings(data_dir=tmp_path), progress=seen.append)
     assert len(seen) >= 2 and seen == sorted(seen) and 0 < seen[0] < 1 and seen[-1] == 1.0
+
+
+def test_older_entries_are_cut_again_at_startup(tmp_path, big_info):
+    """An entry whose text map has whole sections gets the shared pieces without a new index: same text, same hits."""
+    from cpinfo_viewer import sectionstore as S
+    rs = xmlio.load_dir(STARTER)
+    s = Settings(data_dir=tmp_path / "data")
+    lb = Library(s, lambda: rs)
+    e = lb.wait_search(_upload(lb, big_info).id, 60)
+    d = lb.entry_dir(e.id)
+    m = S.read_map(d)
+    text = S.open_text(d, lb.store).read(0, m["size"])
+    hits = lb.index(e.id).search("synthetic-gw")
+    whole = [[0, m["size"], lb.store.put(text)]]
+    (d / S.TEXT_MAP).write_text(json.dumps({"v": 1, "size": m["size"], "pieces": whole}))
+    lb.close()
+    lb = Library(s, lambda: rs)
+    try:
+        before = lb.index(e.id)
+        assert lb.wait_tidy(30)
+        m2 = S.read_map(d)
+        assert m2["v"] == S.MAP_VERSION and len(m2["pieces"]) > 10
+        assert before.src.read(0, m["size"]) == text              # a reader from before still has its pieces
+        assert lb.index(e.id).src.read(0, m["size"]) == text and lb.index(e.id).search("synthetic-gw") == hits
+        lb.release_held()
+        assert not lb.store.path(whole[0][2]).exists()
+    finally:
+        lb.close()

@@ -559,12 +559,15 @@ The API tab and `/api/docs` describe each parameter and body; this list is the m
 | `POST /api/entries/{eid}/full-index` | Build the optional full index (faster contains and regex search, more disk) |
 | `DELETE /api/entries/{eid}/full-index` | Remove the full index |
 | `GET /api/entries/{eid}/original` | Download the original file |
-| `GET /api/entries/{eid}/extras/{name}` | Download a file that came with the upload |
+| `GET /api/entries/{eid}/extras/{name}` | Download a file that came with the upload (read out of the upload, so one deep in a large archive takes a moment to start) |
 
 ### Sections
 
 | Endpoint | What it does |
 |---|---|
+| `GET /api/entries/{eid}/case` | The entries with the same case number, this one first: `id`, `hostname`, `name`, `type`, `date`, `kind`, `status` |
+| `GET /api/mirror/time?a=&b=&line=&offset=` | The line of log `b` at the time of line `line` of log `a` (each `<entry id>:<section id>`), whatever their formats and time zones; `offset`: seconds to add to a's clock. `time`, `line`; `without`: `from` or `to` when that side has no times |
+| `GET /api/mirror/diff?a=&b=&numbers=` | Differences between two sections: `blocks` of `[a from, a to, b from, b to]`, lines from 1, `to` not included. `numbers=false` ignores digits. `too_big` over 200,000 lines a side |
 | `GET /api/entries/{eid}/tree` | Section tree |
 | `GET /api/entries/{eid}/sections/{sid}` | Section record, viewer, table rule |
 | `GET /api/entries/{eid}/sections/{sid}/lines` | Lines (`start`, `count` up to 5000) |
@@ -615,6 +618,7 @@ The API tab and `/api/docs` describe each parameter and body; this list is the m
 | `GET /api/entries/{eid}/sections/{sid}/render` | An `.html` section as a page for a sandboxed frame (its inline script and styles only, no same-origin, links open in a new tab); 404 for other sections |
 | `GET /api/entries/{eid}/perf-summary` | Performance tab: `rows` (`group`, `label`, `value`, `status` ok, info, warn or bad, `source` section id) read from the command output, and `checks` (health check and cpm_doctor results, errors first) |
 | `GET /api/entries/{eid}/cloudguard` | CloudGuard tab: `controller` (status, counts, starts), `datacenters` (`name`, `type`, `url`, `status`, `since`, `health` ok, bad or unknown, `failures`, `first_failure`, `last_failure`, `last_success`, `failing_since`, `recovered_after`, `reasons`, `errors`, `timeline`), `gateways`, `sources` |
+| `GET /api/entries/{eid}/cloudguard/available` | Whether the entry has a data center to report on: `available`, `first_read` (its big log was never read; opening the tab reads it). Never starts a long read |
 | `GET /api/entries/{eid}/cloudguard/objects` | CloudGuard data center objects from cmsDump.C, cloudShadowObjectsDump.C, DataCenterQueryObjectsDump.C and CloudApplication.C: per object `key`, `kind` (datacenter, imported, query, application), `name`, `uid`, `type`, `datacenter`, `cloud_id`, `ips`, `props`, `ids` (UIDs, feed IDs, AWS, Azure, GCP and vCenter IDs), `children`, and from cloud_proxy.elg `appearances`, `errors`, `warnings`, `first_seen`, `last_seen`, `last_problem`, `error_types` (`text`, `problem`, `count`, `first`, `last`), `log_ids` (identifiers only the log mentions: `label`, `value`, `count`, `first`, `last`, `how` named or thread; from lines naming just this object, or for a data center its scanner's lines naming no object; at most 5000, `log_ids_more` counts the rest). Secrets are never returned; `available` false when there is nothing to read |
 | `GET /api/entries/{eid}/cloudguard/log` | One object's lines in cloud_proxy.elg (`object` = its `key`), oldest first: the newest `limit` (default 2000, at most 5000) matching `problem` (error, warning, problems), `type` (an error type), `how` (named, thread) and `q` (every word, any case, in the line or its trace). Every problem line is kept, of the others the newest 20000. `total` counts all its lines. Each line: `time`, `level`, `logger`, `thread`, `text`, `detail` (its trace), `problem` (error, warning or null), `type`, `how` (named, or thread: its data center's scanner), `sid` and `line` (from 1) to open it |
 

@@ -19,7 +19,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from pydantic import BaseModel, Field
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from . import actions, cgdigest, cgobjects, cloudguard, cpview, cpvlayout, devstats, perf, policy, sqlite_view, topology, watchdog
@@ -27,6 +27,7 @@ from . import history as logs_history
 from .config import Settings
 from .formats import FormatError
 from .index import SearchNotReady
+from . import mirror
 from . import storage
 from .inbox import Watcher
 from .retention import Janitor
@@ -39,6 +40,7 @@ from .rules.model import Category, CpvCategory, RuleError, Ruleset, from_dict, t
 
 WEB = Path(__file__).resolve().parent / "web"
 MAX_LINES = 5000
+MAX_DIFF_LINES = 200_000      # a side, in the mirror view's comparison
 REGEX_SEARCH_S = 20          # time budget for one regex search request (all cpinfos together)
 SEARCH_MODES = ("word", "contains", "regex")
 
@@ -439,9 +441,64 @@ def create_app(settings: Settings) -> FastAPI:
     @app.get("/api/entries/{eid}/extras/{name:path}")
     def extra(eid: str, name: str):
         """Download a file that came with the upload (for example a CPView database inside a .tar.gz)."""
-        return FileResponse(lib().extra_path(eid, name), filename=Path(name).name)
+        cm = lib().open_extra(eid, name)
+        f, size = cm.__enter__()                 # a wrong name answers 404 here, before the download starts
+
+        def chunks():
+            try:
+                while b := f.read(1 << 20):
+                    yield b
+            finally:
+                cm.__exit__(None, None, None)
+        return StreamingResponse(chunks(), media_type="application/octet-stream",
+                                 headers={**_attachment(Path(name).name), "Content-Length": str(size)})
 
     # ---------- browsing ----------
+    def mirror_side(ref: str):
+        """An "<entry id>:<section id>" side of the mirror view -> (index, section id, entry)."""
+        eid, _, sid = ref.rpartition(":")
+        if not eid or not sid.isdigit():
+            raise ValueError("a and b must each be <entry id>:<section id>")
+        e = lib().get(eid)
+        idx = lib().index(eid)
+        idx.section(int(sid))                    # 404 for an unknown section
+        return idx, int(sid), e
+
+    def mirror_text(ref: str) -> mirror.Text:
+        idx, sid, e = mirror_side(ref)
+        at = lib()._captured(e.facts)
+        return mirror.Text(idx, sid, logs_history.tz_for(e.facts.get("Timezone", "")), at.date() if at else date.today())
+
+    @app.get("/api/mirror/time")
+    def mirror_time(a: str, b: str, line: int, offset: float = 0):
+        """The line of log b at the time of line `line` of log a, whatever the two formats and machine time zones.
+        a, b: <entry id>:<section id>; offset: seconds to add to a's clock. {time (a's, epoch seconds), line (b's);
+        without: from | to when that side has no times}."""
+        return mirror.follow(mirror_text(a), line, mirror_text(b), offset)
+
+    @app.get("/api/mirror/diff")
+    def mirror_diff(a: str, b: str, numbers: bool = True):
+        """The differences between two sections (<entry id>:<section id>): {blocks: [[a from, a to, b from, b to]]},
+        lines from 1, `to` not included. numbers=false ignores digits, so two machines' logs differ by their
+        events and not by every clock and process id. too_big: true (and no blocks) over 200000 lines a side."""
+        (ia, sa, _), (ib, sb, _) = mirror_side(a), mirror_side(b)
+        na, nb = ia.section(sa).line_count, ib.section(sb).line_count
+        if max(na, nb) > MAX_DIFF_LINES:
+            return {"blocks": [], "too_big": True}
+        la, lb = ia.lines(sa, 1, na), ib.lines(sb, 1, nb)
+        if not numbers:
+            la, lb = mirror.without_numbers(la), mirror.without_numbers(lb)
+        return {"blocks": mirror.diff(la, lb), "too_big": False}
+
+    @app.get("/api/entries/{eid}/case")
+    def case(eid: str):
+        """The entries with the same case number (spaces and case ignored), this one first: {case_number, entries:
+        [{id, hostname, name, type, date, kind, status}]}; no entries when this one has no case number."""
+        out = [{"id": e.id, "hostname": e.facts.get("Hostname", ""), "name": e.nickname or e.filename,
+                "type": e.facts.get("Type", ""), "date": e.facts.get("Date", ""), "kind": e.kind, "status": e.status}
+               for e in lib().case_entries(eid)]
+        return {"case_number": lib().get(eid).case_number, "entries": out}
+
     @app.get("/api/entries/{eid}/tree")
     def tree(eid: str):
         """The section tree: sections and subsections in order, then embedded files under a Files folder by path.
@@ -552,9 +609,9 @@ def create_app(settings: Settings) -> FastAPI:
         t0 = time.monotonic()
         try:
             hits = idx.search(q, mode=mode, section_ids=scope, limit=limit, deadline=deadline)
-            devstats.search(mode, time.monotonic() - t0)
+            devstats.search(time.monotonic() - t0)
         except TimeoutError:
-            devstats.search(mode, time.monotonic() - t0, cut=True)
+            devstats.search(time.monotonic() - t0, cut=True)
             raise
         except SearchNotReady:
             e = lib().get(eid)
@@ -790,7 +847,7 @@ def create_app(settings: Settings) -> FastAPI:
         src = source or e.cpview[0]
         if src not in e.cpview:
             raise KeyError(f"No CPView database {src!r} in this entry")
-        return src, cpview.prepare(lib().extra_path(eid, src), lib().entry_dir(eid) / "cpview")
+        return src, lib().cpview_db(eid, src)
 
     @app.get("/api/entries/{eid}/cpview")
     def cpv_overview(eid: str, source: str | None = None, profile: str = DEFAULT):
@@ -870,6 +927,24 @@ def create_app(settings: Settings) -> FastAPI:
         return None, {"bytes": b["bytes"], "files": b["files"], "progress": round(f, 3), "started": b["started"],
                       "estimate_s": b["estimate_s"], "estimate": cgdigest.about(b["estimate_s"]),
                       "remaining": cgdigest.about(left)}
+
+    @app.get("/api/entries/{eid}/cloudguard/available")
+    def cloudguard_available(eid: str):
+        """Whether to offer the CloudGuard tab: {available, first_read}. Cheap: a big log that was never read is not
+        read here (available, first_read true: opening the tab reads it); the built-in Online Services object alone
+        does not count."""
+        d, idx = lib().entry_dir(eid), lib().index(eid)
+        with cg_lock:
+            if eid in cg_builds:
+                return {"available": True, "first_read": True}
+            p = cgdigest.plan(d, idx)
+            if p["needed"] and p["bytes"] > cgdigest.SMALL:
+                return {"available": True, "first_read": True}
+            dg = cgdigest.ensure(d, idx, log=settings.data_dir / cgdigest.BUILD_LOG, trigger="open") if p["needed"] else p["digest"]
+        if dg is None:
+            r = cloudguard.report(perf.Finder.from_index(idx))      # cpstat vsec alone
+            return {"available": bool(r and r["datacenters"]), "first_read": False}
+        return {"available": cloudguard.in_use(perf.Finder.from_index(idx), dg), "first_read": False}
 
     @app.get("/api/entries/{eid}/cloudguard/objects")
     def cloudguard_objects(eid: str):

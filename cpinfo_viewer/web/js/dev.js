@@ -1,145 +1,184 @@
-// The hidden dev page (#/dev, only when the server runs with CPV_DEV_PAGE=1): space, resources, uploads, speed
-// and use, refreshed every 10 s while it is showing. Counts only: no addresses, names or ids.
+// The hidden dev page (#/dev, only when the server runs with CPV_DEV_PAGE=1), for whoever runs the server: what it is
+// doing now, what went wrong, where the disk goes, the last 30 days, and how much disk an upload or a team needs.
 import { h, clear, fmtBytes } from './util.js';
 
 const REFRESH_MS = 10000;
+const MB = 1024 ** 2, GB = 1024 ** 3;
 let timer = null;
 
-const ms = (v) => (v == null ? '-' : v >= 1000 ? `${(v / 1000).toFixed(2)} s` : `${Math.round(v)} ms`);
-const pct = (v) => (v == null ? '-' : `${Math.round(v * 100)}%`);
+const ms = (v) => (v == null ? '-' : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${Math.round(v)} ms`);
 const num = (v) => (v == null ? '-' : Number(v).toLocaleString());
+const some = (n, one, many = one + 's') => `${num(n)} ${n === 1 ? one : many}`;
 const ago = (s) => (s < 3600 ? `${Math.round(s / 60)} min` : s < 86400 * 2 ? `${(s / 3600).toFixed(1)} h` : `${(s / 86400).toFixed(1)} days`);
+const sum = (rows, f) => rows.reduce((a, r) => a + (r[f] || 0), 0);
 
-function tile(label, value, sub) {
-  return h('div', { class: 'dev-tile' }, h('div', { class: 'dev-tile-label' }, label),
-    h('div', { class: 'dev-tile-value' }, value), sub ? h('div', { class: 'dev-tile-sub' }, sub) : null);
+// ---------- capacity: pure arithmetic, tested in tests/js/dev.test.mjs ----------
+/** What `count` uploads of `bytes` each take: ready when all are indexed; free: the disk to have free beforehand, as
+ * the last ones index (jobs at a time) while the rest are ready. kind: a row of the server's capacity.kinds. */
+export function uploadCost({ bytes, count, kind, jobs }) {
+  const ready = bytes * kind.ready * count;
+  return { ready, free: ready + bytes * (kind.peak - kind.ready) * Math.min(count, jobs) };
 }
 
-function table(cols, rows, empty = 'Nothing yet.') {
+/** The partition a team needs: users x live entries each, plus the kept ones, room for the largest entries to index,
+ * a share given a full index (counted as doubling it), 20% spare and the 1 GB the server keeps free. */
+export function partition({ users, each, entry, kept, peak, jobs, full }) {
+  const entries = users * each + kept;
+  return { entries, bytes: (entries * entry + jobs * peak) * (1 + full / 100) * 1.2 + GB };
+}
+
+/** What sharing repeated text saves, in one line. */
+export const sharedText = (st) => `Each text is stored once: ${fmtBytes(st.stored_bytes)} instead of ${fmtBytes(st.stored_bytes_unshared)}.`;
+
+// ---------- drawing ----------
+function tile(label, value, sub) {
+  return h('div', { class: 'dev-tile' }, h('div', { class: 'dev-tile-label' }, label),
+    h('div', { class: 'dev-tile-value' }, value), h('div', { class: 'dev-tile-sub' }, sub || ''));
+}
+
+function table(cols, rows, empty) {
   if (!rows.length) return h('p', { class: 'muted' }, empty);
   return h('table', { class: 'grid dev-table' },
     h('thead', {}, h('tr', {}, ...cols.map(([label, , right]) => h('th', { class: right ? 'num' : '' }, label)))),
     h('tbody', {}, ...rows.map((r) => h('tr', {}, ...cols.map(([, get, right]) => h('td', { class: right ? 'num' : '' }, get(r)))))));
 }
 
-// A small bar chart (one bar per value), with the largest value and the first and last labels under it
-function bars(values, labels, fmt = num) {
+// One bar per day; days with no value stay empty
+function bars(title, days, get, fmt, say = (d) => fmt(get(d))) {
+  const values = days.map((d) => get(d) || 0);
   const max = Math.max(1, ...values);
-  const w = 100 / Math.max(values.length, 1);
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 100 30');
-  svg.setAttribute('preserveAspectRatio', 'none');
-  svg.setAttribute('class', 'dev-bars');
-  values.forEach((v, i) => {
-    const r = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
-    const bh = (v / max) * 28;
-    r.setAttribute('x', String(i * w + w * 0.12));
-    r.setAttribute('width', String(w * 0.76));
-    r.setAttribute('y', String(30 - bh));
-    r.setAttribute('height', String(Math.max(bh, v ? 0.6 : 0)));
-    const t = document.createElementNS('http://www.w3.org/2000/svg', 'title');
-    t.textContent = `${labels[i]}: ${fmt(v)}`;
+  const w = 100 / days.length;
+  const svgEl = (tag, attrs) => { const e = document.createElementNS('http://www.w3.org/2000/svg', tag); for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v); return e; };
+  const svg = svgEl('svg', { viewBox: '0 0 100 30', preserveAspectRatio: 'none', class: 'dev-bars', role: 'img', 'aria-label': title });
+  days.forEach((d, i) => {
+    const bh = (values[i] / max) * 28;
+    const r = svgEl('rect', { x: i * w + w * 0.12, width: w * 0.76, y: 30 - bh, height: Math.max(bh, values[i] ? 0.6 : 0) });
+    const t = svgEl('title', {});
+    t.textContent = `${d.day}: ${get(d) == null ? 'not measured' : say(d)}`;
     r.append(t);
     svg.append(r);
   });
-  return h('div', { class: 'dev-chart' }, svg,
-    h('div', { class: 'dev-chart-axis muted' }, h('span', {}, labels[0] || ''), h('span', {}, `max ${fmt(max)}`), h('span', {}, labels[labels.length - 1] || '')));
+  return h('div', { class: 'dev-chart' }, h('h3', {}, title), svg,
+    h('div', { class: 'dev-chart-axis muted' }, h('span', {}, days[0].day.slice(5)), h('span', {}, `most: ${fmt(max)}`), h('span', {}, 'today')));
 }
 
-function section(title, note, ...kids) {
-  return h('section', { class: 'dev-sec' }, h('h2', {}, title), note ? h('p', { class: 'muted dev-note' }, note) : null, ...kids);
+const section = (title, note, ...kids) => h('section', { class: 'dev-sec' }, h('h2', {}, title), h('p', { class: 'muted dev-note' }, note), ...kids);
+
+/** Bring `old` to what `now` shows, changing only what differs: a tooltip, a selection or a field being typed in stays. */
+export function morph(old, now) {
+  if (old.nodeType !== now.nodeType || old.nodeName !== now.nodeName) { old.replaceWith(now); return; }
+  if (old.nodeType === 3) { if (old.data !== now.data) old.data = now.data; return; }
+  for (const a of [...old.attributes]) if (!now.hasAttribute(a.name)) old.removeAttribute(a.name);
+  for (const a of now.attributes) if (old.getAttribute(a.name) !== a.value) old.setAttribute(a.name, a.value);
+  const a = [...old.childNodes], b = [...now.childNodes];
+  b.forEach((n, i) => (a[i] ? morph(a[i], n) : old.append(n)));
+  a.slice(b.length).forEach((n) => n.remove());
 }
 
-/** The shared text tile and the Space note: the section store is already the shared size, so the saving is said
- * once, on disk (compressed) and in text (raw). */
-export function sharedText(st) {
-  return {
-    value: `${fmtBytes(st.stored_bytes_unshared - st.stored_bytes)} on disk`,
-    note: `${fmtBytes(st.raw_bytes_unshared - st.raw_bytes)} of text · ${num(st.pieces)} stored pieces, ${num(st.uses)} uses`,
-    storeNote: `the section store is ${fmtBytes(st.stored_bytes)}, would be ${fmtBytes(st.stored_bytes_unshared)} unshared`,
-  };
-}
-
-function view(s) {
-  const r = s.resources;
-  const today = s.uploads.today;
+function monitor(s) {
+  const q = s.queue;
   const sp = s.space;
-  const shared = sharedText(sp.store);
-  const kinds = (obj) => Object.entries(obj).sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ k, n }));
-  const days = s.uploads.days;
-  const short = (d) => d.slice(5);
-  const growth = days.filter((d) => d.disk_bytes != null);
-
-  const tiles = h('div', { class: 'dev-tiles' },
-    tile('Open browsers', num(s.browsers.open), `tabs seen in the last ${s.browsers.window_s} s`),
-    tile('Added today', `${num(today.archives)} archives`, `${num(today.files)} single files, ${fmtBytes(today.bytes)}`),
-    tile('Data on disk', fmtBytes(sp.total), `${fmtBytes(sp.disk.free)} free on the disk`),
-    tile('Shared text saves', shared.value, shared.note),
-    tile('Server process', `${r.cpu_percent}% CPU`, `${r.memory_bytes ? fmtBytes(r.memory_bytes) : '-'} memory, up ${ago(r.uptime_s)}`),
-    tile('Text cache', pct(r.cache.hit_rate), `${fmtBytes(r.cache.bytes)} of ${fmtBytes(r.cache.max_bytes)} used`),
-    tile('Index queue', `${num(r.queue.waiting)} waiting`, `${r.queue.indexing} indexing, ${r.queue.search_building} building search`));
-
-  const partsTotal = sp.parts.reduce((a, p) => a + p.bytes, 0) || 1;
-  const stack = h('div', { class: 'dev-stack', role: 'img', 'aria-label': 'Disk use by part' },
-    ...sp.parts.filter((p) => p.bytes).map((p, i) => h('span', {
-      class: `dev-stack-part p${i % 8}`, title: `${p.part}: ${fmtBytes(p.bytes)}`, style: { flexGrow: String(p.bytes / partsTotal) } })));
-  const legendRows = sp.parts.map((p, i) => ({ ...p, i }));
-
+  const partsTotal = sum(sp.parts, 'bytes') || 1;
+  const parts = sp.parts.filter((p) => p.bytes).map((p, i) => ({ ...p, i }));
+  const generic = sum(s.days, 'generic');
   return [
-    h('div', { class: 'dev-head' }, h('h1', {}, 'Dev page'),
-      h('p', { class: 'muted' }, `cpinfo-owl v${r.version}. On because CPV_DEV_PAGE is set. Counts only: no addresses, names or ids. `
-        + 'Refreshes every 10 seconds.')),
-    tiles,
-    section('Space', `Everything in the data folder: ${fmtBytes(sp.total)}. Each text is stored once: ${shared.storeNote}.`,
-    stack,
-    h('div', { class: 'dev-cols' },
-      table([['Part', (p) => h('span', {}, h('i', { class: `dev-swatch p${p.i % 8}` }), p.part)], ['Size', (p) => fmtBytes(p.bytes), true],
-        ['Share', (p) => pct(p.bytes / partsTotal), true]], legendRows),
-      table([['Largest entries', (e) => e.name], ['Kind', (e) => e.kind], ['Size', (e) => fmtBytes(e.bytes), true]], sp.largest)),
-    growth.length > 1 ? h('div', {}, h('h3', {}, 'Data folder size, last 30 days'),
-      bars(growth.map((d) => d.disk_bytes), growth.map((d) => short(d.day)), fmtBytes)) : null),
-    section('Uploads', today.generic ? `${today.generic} upload(s) today were not recognised and became a generic Log collection: `
-      + 'formats worth supporting next.' : 'Archives and single files added, as uploads or as logs added to an entry.',
-    h('div', { class: 'dev-cols' },
-      h('div', {}, h('h3', {}, 'Added per day, last 30 days'), bars(days.map((d) => d.archives + d.files), days.map((d) => short(d.day)))),
-      table([['Kind (today)', (x) => x.k], ['Count', (x) => num(x.n), true]], kinds(today.kinds), 'Nothing added today.'),
-      table([['Kind (30 days)', (x) => x.k], ['Count', (x) => num(x.n), true]], kinds(s.uploads.kinds_30d))),
-    h('h3', {}, `Failures today: ${num(today.failures)}`),
-    table([['When', (f) => f.at], ['Step', (f) => f.action], ['Reason shown to the user', (f) => f.reason]],
-      s.uploads.recent_failures, 'No failures since the server started.')),
-    section('Speed', 'Since the server started. Index stages per MB of upload; searches per cpinfo searched.',
+    h('div', { class: 'dev-tiles' },
+      tile('Open browsers', num(s.browsers), 'tabs open now'),
+      tile('Index queue', q.waiting ? `${num(q.waiting)} waiting` : q.indexing ? 'Working' : 'Idle', `${num(q.indexing)} indexing, ${num(q.searching)} building search`),
+      tile('CPU', `${Math.round(s.cpu_percent)}%`, `100% is one of ${s.cpus} cores${s.workers ? `; with ${some(s.workers, 'index worker')}` : ''}`),
+      tile('Memory', fmtBytes(s.memory_bytes), `server${s.workers ? ' and workers' : ''}, up ${ago(s.uptime_s)}`),
+      tile('Free disk', fmtBytes(s.disk.free), `of ${fmtBytes(s.disk.total)}`),
+      tile('Search', s.search.n ? ms(s.search.p50_ms) : '-', s.search.n ? `slowest 5% over ${ms(s.search.p95_ms)}; ${num(s.search.cut)} of ${num(s.search.n)} hit the time limit` : 'no searches since the start')),
+    section('Problems', 'Uploads and indexing that failed, and requests the server could not answer. The last 20 are kept.',
+      table([['When', (p) => p.at], ['What', (p) => p.what], ['Reason', (p) => p.reason]], s.problems, 'None.'),
+      generic ? h('p', { class: 'muted' }, `${some(generic, 'upload')} in 30 days came in as a plain log collection because the format was not recognised.`) : null),
+    section('Space', `The data folder holds ${fmtBytes(sp.total)}. ${sharedText(sp.store)}`,
+      h('div', { class: 'dev-stack', role: 'img', 'aria-label': 'Disk use by part' }, ...parts.map((p) => h('span', {
+        class: `dev-stack-part p${p.i % 8}`, title: `${p.part}: ${fmtBytes(p.bytes)}`, style: { flexGrow: String(p.bytes / partsTotal) } }))),
       h('div', { class: 'dev-cols' },
-        table([['Index stage', (x) => x.k], ['Runs', (x) => num(x.v.n), true], ['Median', (x) => (x.v.p50_s == null ? '-' : `${x.v.p50_s} s`), true],
-          ['Per MB', (x) => (x.v.secs_per_mb == null ? '-' : `${x.v.secs_per_mb} s`), true]],
-        Object.entries(s.index.stages).map(([k, v]) => ({ k, v }))),
-        table([['Search', (x) => x.k], ['Runs', (x) => num(x.v.n), true], ['Median', (x) => ms(x.v.p50_ms), true],
-          ['95%', (x) => ms(x.v.p95_ms), true], ['Cut by the time limit', (x) => num(x.v.cut), true]],
-        Object.entries(s.search.modes).map(([k, v]) => ({ k, v })))),
-      h('h3', {}, 'Requests per minute, last hour'),
-      bars(s.requests.per_minute.map((m) => m.n), s.requests.per_minute.map((m) => new Date(m.minute * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }))),
-      h('div', { class: 'dev-cols' },
-        table([['Slowest endpoints (95%)', (x) => h('span', { class: 'mono' }, x.route)], ['Calls', (x) => num(x.n), true], ['Median', (x) => ms(x.p50_ms), true],
-          ['95%', (x) => ms(x.p95_ms), true]], s.requests.routes.slice(0, 10)),
-        table([['Endpoints answering errors', (x) => h('span', { class: 'mono' }, x.route)], ['4xx', (x) => num(x['4xx']), true], ['5xx', (x) => num(x['5xx']), true]],
-          s.requests.routes.filter((x) => x['4xx'] || x['5xx']).sort((a, b) => (b['5xx'] - a['5xx']) || (b['4xx'] - a['4xx'])), 'No error answers.'))),
-    section('Use', 'How often each view was opened since the server started, counted from the requests it makes.',
-      table([['View', (x) => x.k], ['Opened', (x) => num(x.n), true]], kinds(s.use))),
+        table([['Part', (p) => h('span', {}, h('i', { class: `dev-swatch p${p.i % 8}` }), p.part)], ['Size', (p) => fmtBytes(p.bytes), true],
+          ['Share', (p) => `${Math.round(100 * p.bytes / partsTotal)}%`, true]], parts, 'Nothing stored yet.'),
+        table([['Largest entries', (e) => e.name], ['Size', (e) => fmtBytes(e.bytes), true]], sp.largest, 'No entries yet.'))),
+    section('Last 30 days', `${some(sum(s.days, 'archives'), 'archive')} and ${some(sum(s.days, 'files'), 'single file')} received (${fmtBytes(sum(s.days, 'bytes'))}): `
+      + `${num(sum(s.days, 'added'))} added, ${num(sum(s.days, 'failed'))} failed.`,
+    h('div', { class: 'dev-cols' }, bars('Data folder size', s.days, (d) => d.disk_bytes, fmtBytes),
+      bars('Uploads received', s.days, (d) => d.received, num, (d) => `${num(d.received)} received, ${num(d.failed)} failed, ${fmtBytes(d.bytes)}`))),
   ];
 }
 
+// The calculator is drawn once: its inputs are the person's, its ratios and defaults follow the server's
+function capacity(first) {
+  let s = first;
+  const cap = () => s.space.capacity;
+  const field = (label, value, unit, attrs = {}) => {
+    const input = h('input', { class: 'field', type: 'number', min: '0', step: 'any', value: String(value), ...attrs });
+    return { input, get: () => Math.max(0, Number(input.value) || 0), el: h('label', { class: 'dev-field' }, h('span', {}, label), h('span', { class: 'row' }, input, unit ? h('span', { class: 'muted' }, unit) : null)) };
+  };
+  const size = field('Upload size', Math.max(1, Math.round((cap().upload_bytes || 250 * MB) / MB)), 'MB');
+  const count = field('How many', 1, '', { step: '1', min: '1' });
+  const kind = h('select', { class: 'field' }, cap().kinds.map((k) => h('option', { value: k.key }, k.label)));
+  const users = field('People', 10, '', { step: '1' });
+  const each = field('Live entries each', 3, '', { step: '1' });
+  const entry = field('Average entry', ((cap().entry_bytes || 1.4 * GB) / GB).toFixed(2), 'GB');
+  const peak = field('Largest while indexing', 7.5, 'GB');
+  const full = field('With a full index', 10, '%');
+  const out1 = h('p', { class: 'dev-answer', role: 'status' }), out2 = h('p', { class: 'dev-answer', role: 'status' });
+  const rows = h('div', {});
+  const picked = () => cap().kinds.find((k) => k.key === kind.value);
+  const draw = () => {
+    const c = uploadCost({ bytes: size.get() * MB, count: count.get(), kind: picked(), jobs: cap().jobs });
+    const fits = c.free <= s.disk.free - GB;
+    clear(out1).append(h('strong', {}, fmtBytes(Math.round(c.ready))), ' once ready, ', h('strong', {}, fmtBytes(Math.round(c.free))), ' free needed while indexing. ',
+      h('span', { class: fits ? 'muted' : 'bad' }, fits ? `Fits: ${fmtBytes(s.disk.free)} is free.` : `Does not fit: ${fmtBytes(s.disk.free)} is free.`));
+    const p = partition({ users: users.get(), each: each.get(), entry: entry.get() * GB, kept: cap().kept, peak: peak.get() * GB, jobs: cap().jobs, full: full.get() });
+    clear(out2).append('A partition of ', h('strong', {}, fmtBytes(Math.round(p.bytes))), ` for ${num(p.entries)} entries. `,
+      h('span', { class: 'muted' }, `Includes the ${some(cap().kept, 'entry', 'entries')} marked Keep, ${cap().jobs} indexing at once and 20% spare.`));
+  };
+  const from = (n, measured, word) => (measured ? some(n, word) : 'estimate');
+  const ratios = () => table([['Kind of upload', (k) => k.label], ['Once ready', (k) => `${k.ready.toFixed(1)} x`, true], ['From', (k) => from(k.n, k.ready_measured, 'upload')],
+    ['While indexing', (k) => `${k.peak.toFixed(1)} x`, true], ['From', (k) => from(k.peak_n, k.peak_measured, 'index run')]], cap().kinds, '');
+  for (const x of [size, count, users, each, entry, peak, full]) x.input.addEventListener('input', draw);
+  kind.addEventListener('change', draw);
+  const use = h('button', { class: 'btn small', type: 'button', onclick: () => {
+    entry.input.value = (size.get() * MB * picked().ready / GB).toFixed(2);
+    peak.input.value = (size.get() * MB * picked().peak / GB).toFixed(2);
+    draw();
+  } }, 'Use the upload above');
+  const el = section('Capacity', 'How much disk uploads take. Change the numbers to try other cases.',
+    h('h3', {}, 'An upload'), h('div', { class: 'dev-form' }, size.el, h('label', { class: 'dev-field' }, h('span', {}, 'Kind'), kind), count.el), out1,
+    h('h3', {}, 'A team'), h('div', { class: 'dev-form' }, users.el, each.el, entry.el, peak.el, full.el, use), out2,
+    h('details', { class: 'dev-ratios' }, h('summary', {}, 'Sizes behind this, as times the upload'), rows,
+      h('p', { class: 'muted' }, 'Measured here once a kind has 3 uploads of 5 MB or more; until then an estimate from a busier server. Once ready is the median, with charts opened; while indexing is the most seen.')));
+  const update = (next) => { s = next; clear(rows).append(ratios()); draw(); };
+  update(s);
+  return { el, update };
+}
+
 export async function render(root) {
-  const page = h('div', { class: 'page dev' }, h('p', { class: 'muted' }, 'Loading...'));
+  const live = h('div', { class: 'dev-live' }, h('p', { class: 'muted' }, 'Loading...'));
+  const head = h('div', { class: 'dev-head' }, h('h1', {}, 'Server'), h('p', { class: 'muted' }, 'Counts only: no addresses or names of people. Refreshes every 10 seconds.'));
+  const note = h('p', { class: 'bad', role: 'status', hidden: true });
+  const page = h('div', { class: 'page dev' }, head, note, live);
   clear(root).append(page);
+  let cap = null;
   const load = async () => {
     if (document.hidden) return;
+    let s;
     try {
-      const s = await (await fetch('/api/dev/stats')).json();
-      clear(page).append(...view(s).filter(Boolean));
+      const r = await fetch('/api/dev/stats');
+      if (!r.ok) throw new Error(`the server answered ${r.status}`);
+      s = await r.json();
     } catch (e) {
-      clear(page).append(h('p', { class: 'muted' }, 'Could not load the dev numbers: ' + e.message));
+      note.hidden = false;
+      note.textContent = `The numbers below are not updating: ${e.message}`;
+      return;
     }
+    note.hidden = true;
+    morph(live, h('div', { class: 'dev-live' }, ...monitor(s)));
+    if (cap) cap.update(s); else { cap = capacity(s); page.append(cap.el); }
   };
   await load();
+  clearInterval(timer);
   timer = setInterval(load, REFRESH_MS);
 }
 

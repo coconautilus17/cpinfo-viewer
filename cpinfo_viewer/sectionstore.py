@@ -1,8 +1,9 @@
 """The section store: every entry's text kept once on the whole server, by content.
 
-An entry's text (what used to be its cpinfo.info) is cut into pieces at section edges: a section of PIECE_MIN
-bytes or more is a piece of its own, smaller neighbours are grouped into pieces of up to RUN_MAX. Each piece is
-stored once, under its sha256, compressed with zstd in BLOCK-sized blocks behind a block table, so reading a page
+An entry's text (what used to be its cpinfo.info) is cut at section edges: a section of PIECE_MIN bytes or more
+stands alone, smaller neighbours are grouped into runs of up to RUN_MAX. Each of those is cut again by content, after
+a line whose checksum ends in CUT_BITS zero bits, so two texts that differ in a few lines (the same table after an
+IPS update, a log that grew) share every piece but the ones around the difference. Each piece is stored once, under its sha256, compressed with zstd in BLOCK-sized blocks behind a block table, so reading a page
 unpacks one block. The entry keeps a map (text.json: [start, end, hash] covering the same byte offsets the file
 had), so sections, line offsets and everything built on them read exactly as they did from the file.
 
@@ -21,6 +22,7 @@ import sqlite3
 import struct
 import threading
 import uuid
+import zlib
 from array import array
 from bisect import bisect_right
 from collections import Counter, OrderedDict
@@ -32,6 +34,11 @@ import zstandard
 BLOCK = 1 << 20          # unpacked bytes per compressed block
 PIECE_MIN = 64 << 10     # a section this large is a piece of its own (and can be shared)
 RUN_MAX = 1 << 20        # smaller sections are grouped into pieces of up to this size
+# Measured on 24 entries (4.7 GB of text): whole sections 557 MB on disk, pieces of about 16 KB 486, 64 KB 318,
+# 128 KB 273, 256 KB 263. Smaller pieces share more text but lose it again to compression and to the file system.
+CUT_MIN, CUT_BITS, CUT_MAX = 64 << 10, 10, 512 << 10      # about 128 KB for lines of 60 to 100 bytes
+CUT_WINDOW = 8 << 20
+MAP_VERSION = 2          # 1: pieces were whole sections and runs
 LEVEL = 3                # zstd level: measured 7% smaller than zlib 6, 7x faster to write, 4x faster to read
 MAGIC = b"CPVS\x01"
 HEAD = struct.Struct("<QII")    # unpacked length, block size, number of blocks
@@ -120,25 +127,6 @@ class Store:
         """Store data (once on the server) and count one more use of it. Returns its hash."""
         return self._put(digest(data), lambda fo: _write_blob(fo, data))
 
-    def put_range(self, path: Path, start: int, end: int) -> str:
-        """put() for bytes start..end of a file, read in blocks (a piece can be hundreds of MB)."""
-        h = hashlib.sha256()
-        with open(path, "rb") as f:
-            f.seek(start)
-            left = end - start
-            while left > 0:
-                b = f.read(min(BLOCK * 8, left))
-                if not b:
-                    break
-                h.update(b)
-                left -= len(b)
-
-        def write(fo):
-            with open(path, "rb") as f:
-                f.seek(start)
-                return _write_blob(fo, f, end - start)
-        return self._put(h.hexdigest(), write)
-
     def _put(self, h: str, write) -> str:
         final = self.path(h)
         with self._lock:
@@ -192,13 +180,16 @@ class Store:
             for h, p in have.items():
                 if h.startswith(".") or h not in used:
                     p.unlink(missing_ok=True)
+            known = {h: (raw, stored) for h, raw, stored in self._con.execute("select hash, raw, stored from refs")}
             self._con.execute("delete from refs")
             missing = set()
             for h, n in used.items():
                 if h not in have:
                     missing.add(h)
                     continue
-                self._con.execute("insert into refs values (?,?,?,?)", (h, n, self.size(h), have[h].stat().st_size))
+                stored = have[h].stat().st_size
+                raw, was = known.get(h, (0, -1))
+                self._con.execute("insert into refs values (?,?,?,?)", (h, n, raw if was == stored else self.size(h), stored))
             self._con.commit()
             with self._tlock:
                 self._tables.clear()
@@ -240,7 +231,7 @@ class Store:
         t = (length, array("Q", (base + o for o in offs)))
         with self._tlock:
             self._tables[h] = t
-            while len(self._tables) > 4096:
+            while len(self._tables) > 32768:
                 self._tables.popitem(last=False)
         return t
 
@@ -271,37 +262,18 @@ class Store:
         return joined[start - first * BLOCK:end - first * BLOCK]
 
 
-def _write_blob(fo, src, length: int | None = None) -> tuple[int, int]:
-    """Write MAGIC, header, block table and the zstd blocks of src (bytes, or a file read for `length` bytes).
-    Returns (unpacked length, bytes written)."""
-    if isinstance(src, (bytes, bytearray, memoryview)):
-        length = len(src)
-        mv = memoryview(src)
-        blocks = (mv[i:i + BLOCK] for i in range(0, length, BLOCK))
-    else:
-        def gen():
-            left = length
-            while left > 0:
-                b = src.read(min(BLOCK, left))
-                if not b:
-                    break
-                left -= len(b)
-                yield b
-        blocks = gen()
-    n = -(-length // BLOCK)
-    head = len(MAGIC) + HEAD.size + 8 * (n + 1)
-    fo.write(MAGIC + HEAD.pack(length, BLOCK, n) + bytes(8 * (n + 1)))
-    cctx = zstandard.ZstdCompressor(level=LEVEL)
+def _write_blob(fo, data: bytes) -> tuple[int, int]:
+    """Write MAGIC, header, block table and the zstd blocks of data. Returns (unpacked length, bytes written)."""
+    mv, cctx = memoryview(data), zstandard.ZstdCompressor(level=LEVEL)
+    blocks = [cctx.compress(mv[i:i + BLOCK]) for i in range(0, len(data), BLOCK)]
     offs = array("Q", [0])
-    for b in blocks:
-        c = cctx.compress(b)
-        fo.write(c)
+    for c in blocks:
         offs.append(offs[-1] + len(c))
-    if len(offs) != n + 1:
-        raise OSError("the text ended before its expected length")
-    fo.seek(len(MAGIC) + HEAD.size)
-    fo.write(offs.tobytes())
-    return length, head + offs[-1]
+    head = MAGIC + HEAD.pack(len(data), BLOCK, len(blocks)) + offs.tobytes()
+    fo.write(head)
+    for c in blocks:
+        fo.write(c)
+    return len(data), len(head) + offs[-1]
 
 
 # ---------- an entry's text ----------
@@ -328,24 +300,71 @@ def pieces_for(bounds: list[int]) -> list[tuple[int, int]]:
     return out
 
 
-def store_file(store: Store, path: Path, bounds: list[int]) -> list[list]:
-    """Store a text file as pieces cut at `bounds`; returns the map [[start, end, hash], ...]. On failure the pieces
-    stored so far are released again."""
-    size = path.stat().st_size
-    bounds = sorted({0, size, *(b for b in bounds if 0 <= b <= size)})
+def chunks(read, start: int, end: int) -> Iterator[bytes]:
+    """The text start..end (read(a, z) gives its bytes) cut by content into CUT_MIN..CUT_MAX bytes: where depends on
+    the lines around the cut only."""
+    mask, crc = (1 << CUT_BITS) - 1, zlib.crc32
+    buf, pos, a = b"", start, 0
+    while True:
+        while pos < end and len(buf) - a <= CUT_MAX:              # a cut is decided with CUT_MAX bytes in view
+            more = read(pos, min(end, pos + CUT_WINDOW))
+            if not more:
+                raise OSError("the text ended before its expected length")
+            pos += len(more)
+            buf, a = buf[a:] + more, 0
+        left = len(buf) - a
+        if left <= CUT_MIN:
+            if left:
+                yield buf[a:]
+            return
+        lim = cut = min(a + CUT_MAX, len(buf))
+        p = buf.find(b"\n", a + CUT_MIN, lim) + 1
+        while p:
+            q = buf.find(b"\n", p, lim) + 1
+            if q and not crc(buf[p:q]) & mask:
+                cut = q
+                break
+            p = q
+        yield buf[a:cut]
+        a = cut
+
+
+def _store_cut(store: Store, read, spans) -> list[list]:
+    """Store the spans of a text, each cut by content; returns the map [[start, end, hash], ...]. On failure the
+    pieces stored so far are released again."""
     done: list[list] = []
     try:
-        for a, z in pieces_for(bounds):
-            done.append([a, z, store.put_range(path, a, z)])
+        for a, z in spans:
+            for c in chunks(read, a, z):
+                done.append([a, a + len(c), store.put(c)])
+                a += len(c)
     except BaseException:
         store.release([h for _, _, h in done])
         raise
     return done
 
 
+def store_file(store: Store, path: Path, bounds: list[int]) -> list[list]:
+    """Store a text file as pieces, its sections starting at `bounds`; returns the map."""
+    size = path.stat().st_size
+    bounds = sorted({0, size, *(b for b in bounds if 0 <= b <= size)})
+    with open(path, "rb") as f:
+        def read(a: int, z: int) -> bytes:
+            f.seek(a)
+            return f.read(z - a)
+        return _store_cut(store, read, pieces_for(bounds))
+
+
+def recut(store: Store, size: int, pieces: list[list]) -> list[list]:
+    """The map a text stored by an earlier version (its pieces whole sections and runs) gets when it is cut by
+    content. The old pieces stay counted: release them once nothing reads them."""
+    old = PiecedText(Store(store.root, BlockCache(4 << 20), readonly=True), size, pieces)     # not the shared cache
+    return _store_cut(store, old.read, [(a, z) for a, z, _ in pieces])
+
+
 def write_map(entry_dir: Path, size: int, pieces: list[list]) -> None:
     tmp = entry_dir / (TEXT_MAP + ".building")
-    tmp.write_text(json.dumps({"v": 1, "size": size, "pieces": pieces}))
+    tmp.write_text(json.dumps({"v": MAP_VERSION, "size": size, "pieces": pieces}))
     tmp.replace(entry_dir / TEXT_MAP)
 
 

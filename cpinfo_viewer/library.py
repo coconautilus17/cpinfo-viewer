@@ -1,10 +1,13 @@
 """The cpinfo library: entries in library.db, files under <data>/cpinfos/<id>/.
 
-Entry folder: original.<ext> (the untouched upload), cpinfo.info (plain text), index.db,
-extras/ (other files from a tar.gz), meta.json (labels + facts, so the folder explains itself).
+Entry folder: original.<ext> (the untouched upload), text.json (its text, in the section store), index.db,
+meta.json (labels + facts, so the folder explains itself), extras.json (where the upload's other files are inside it:
+they are read back from there, not kept), extras/ (what is not in the upload, and a CPView database until its charts
+are opened), cpview/ (that database unpacked).
 """
 from __future__ import annotations
 
+import filecmp
 import json
 import re
 import shutil
@@ -16,16 +19,17 @@ import time
 import uuid
 from collections import Counter, OrderedDict
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta, timezone
 import logging
 from pathlib import Path
 from typing import BinaryIO, Callable, Literal
 
-from . import actions, attached, bundles, cgdigest, devstats, history, logsources, machine, sectionstore
+from . import actions, attached, bundles, capacity, cgdigest, cpview, history, logsources, machine, procs, sectionstore
 from .config import Settings
 from .cpview import is_cpview_name
-from .formats import FormatError, Materialized, materialize
+from .formats import FormatError, Materialized, locate, materialize, open_member
 from .index import (IndexDB, build_full, build_search, build_structure, full_index_bytes, read_meta, remove_full,
                     replace_logs, search_db_path)
 from . import vsx
@@ -37,6 +41,8 @@ KNOWN_EXT = (".info.tar.gz", ".cpinfo.tar.gz", ".info.tgz", ".info.gz", ".cpinfo
              ".tar", ".info", ".cpinfo", ".zip", ".log", ".elg", ".txt")
 COLLECTION_FALLBACK = ("No cpinfo file found", "does not look like a cpinfo", "(ratio limit)")   # then the upload is a
 # log collection (a collection unpacks under the same budget, so a real zip bomb still fails there)
+HOLD_S = 900                 # how long pieces replaced by a recut stay, for whoever is still reading them
+ORIGINS = "extras.json"      # extras name -> where it is in the upload (formats.open_member)
 
 
 @dataclass
@@ -129,6 +135,7 @@ class Library:
     def __init__(self, settings: Settings, ruleset_provider: Callable[[], Ruleset], start_jobs: bool = True,
                  max_workers: int = 2):
         self.settings = settings
+        self.max_workers = max_workers
         self.ruleset_provider = ruleset_provider
         self.root = settings.data_dir / "cpinfos"
         self.root.mkdir(parents=True, exist_ok=True)
@@ -137,6 +144,10 @@ class Library:
         self._attach_lock = threading.Lock()
         self._again: set[str] = set()      # entries to re-index once their running index job ends
         self._join_lock = threading.Lock()
+        self._working: dict[str, threading.Lock] = {}      # one job at a time on an entry's files
+        self._held: list[str] = []         # pieces replaced by a recut, kept for readers that started before it
+        self._closing = threading.Event()
+        self._tidied = threading.Event()
         self._con = sqlite3.connect(self.db_path, check_same_thread=False)
         self._con.execute("pragma journal_mode=wal")
         self._con.execute(
@@ -178,10 +189,15 @@ class Library:
                     self._pool.submit(self._search_job, e.id)   # builds the full index after, if asked
                 elif e.full_status == "building" and e.search_status == "ready":
                     self._pool.submit(self._full_job, e.id)
+            self._pool.submit(self._recount_opened)     # sizes saved before the charts' databases counted
+            self._tidier = threading.Thread(target=self._tidy_all, name="cpv-tidy", daemon=True)
+            self._tidier.start()
 
     # ---------- storage ----------
     def close(self) -> None:
+        self._closing.set()
         if self._pool:
+            self._tidier.join()
             self._pool.shutdown(wait=True, cancel_futures=True)
         with self._lock:
             for idx in self._indexes.values():
@@ -406,6 +422,13 @@ class Library:
             return " ".join([e.nickname, e.case_number, e.note, e.filename, *e.facts.values()]).lower()
         return [e for e in entries if q in hay(e)]
 
+    def case_entries(self, entry_id: str) -> list[Entry]:
+        """The entries sharing this one's case number (spaces and case ignored), it first, then newest first; empty
+        without a case number."""
+        e = self.get(entry_id)
+        key = self._case_key(e.case_number)
+        return [e] + [x for x in self.list() if x.id != e.id and self._case_key(x.case_number) == key] if key else []
+
     def get(self, entry_id: str) -> Entry:
         with self._lock:
             row = self._con.execute(f"select {','.join(COLUMNS)} from entries where id=?", (entry_id,)).fetchone()
@@ -518,11 +541,154 @@ class Library:
         e = self.get(entry_id)
         return self.entry_dir(entry_id) / f"original{_ext(e.filename)}"
 
-    def extra_path(self, entry_id: str, name: str) -> Path:
-        e = self.get(entry_id)
-        if name not in e.extras:
+    # ---------- the upload's other files ----------
+    @contextmanager
+    def open_extra(self, entry_id: str, name: str):
+        """A file that came with the upload: yields (stream, size), from the entry's folder when it is kept there, else
+        from inside the upload."""
+        if name not in self.get(entry_id).extras:
             raise KeyError(name)
-        return self.entry_dir(entry_id) / "extras" / name
+        p = self.entry_dir(entry_id) / "extras" / name
+        try:
+            f = open(p, "rb")
+        except FileNotFoundError:
+            chain = self._origins(entry_id).get(name)
+            if chain is None:
+                raise KeyError(name) from None
+            with open_member(self.original_path(entry_id), chain) as found:
+                yield found
+            return
+        with f:
+            yield f, p.stat().st_size
+
+    def cpview_db(self, entry_id: str, name: str) -> Path:
+        """The plain SQLite file of one of the entry's CPView databases, unpacked the first time; the packed copy goes
+        then (the upload has it)."""
+        d = self.entry_dir(entry_id)
+        src = d / "extras" / name
+        if not src.exists() and self._origins(entry_id).get(name) == []:
+            src = self.original_path(entry_id)                 # the upload is the database
+
+        def unpacked() -> None:
+            if src.parent.name == "extras" and name in self._origins(entry_id):
+                src.unlink(missing_ok=True)
+            self.recount(entry_id)
+        return cpview.prepare(name, src, d / "cpview", lambda: self.open_extra(entry_id, name), unpacked)
+
+    def _origins(self, entry_id: str) -> dict[str, list[int]]:
+        try:
+            return json.loads((self.entry_dir(entry_id) / ORIGINS).read_text())
+        except (OSError, ValueError):
+            return {}
+
+    @staticmethod
+    def _drop_extras(d: Path, origins: dict[str, list[int]]) -> None:
+        """Remove the extras the upload holds, once origins says where. A CPView database not unpacked yet stays:
+        opening its charts would mean reading through the whole upload."""
+        tmp = d / (ORIGINS + ".tmp")
+        tmp.write_text(json.dumps(origins))
+        tmp.replace(d / ORIGINS)
+        for name in origins:
+            p = d / "extras" / name
+            if is_cpview_name(name) and not (d / "cpview" / (name.removesuffix(".gz") + ".sqlite")).exists():
+                continue
+            p.unlink(missing_ok=True)
+
+    def _entry_work(self, entry_id: str) -> threading.Lock:
+        with self._lock:
+            return self._working.setdefault(entry_id, threading.Lock())
+
+    def _tidy_all(self) -> None:
+        """At startup, entries of earlier versions: what they keep twice goes. One at a time, beside the index jobs."""
+        try:
+            for e in self.list():
+                if self._closing.is_set():
+                    return
+                try:
+                    self._tidy_extras(e.id)
+                    self._recut(e.id)
+                except KeyError:
+                    continue                                   # deleted meanwhile
+                except Exception as ex:  # noqa: BLE001 - the entry works as it is; tried again next start
+                    actions.failed("tidy", e.id, ex)
+        finally:
+            self._tidied.set()
+        if self._held and not self._closing.wait(HOLD_S):
+            self.release_held()
+
+    def release_held(self) -> None:
+        held, self._held = self._held, []
+        self.store.release(held)
+
+    def _recut(self, entry_id: str) -> None:
+        """The text of an entry from before 0.6.0, in whole sections, into pieces that near-identical texts share. Its
+        offsets stay, so the index does too; the old pieces go HOLD_S later (or at the next start)."""
+        d = self.entry_dir(entry_id)
+        with self._entry_work(entry_id):
+            e, m = self.get(entry_id), sectionstore.read_map(d)
+            if (e.status != "ready" or e.search_status != "ready" or e.full_status == "building" or not m
+                    or m.get("v") == sectionstore.MAP_VERSION):
+                return
+            pieces = sectionstore.recut(self.store, m["size"], m["pieces"])
+            try:
+                sectionstore.write_map(d, m["size"], pieces)
+            except BaseException:
+                self.store.release([h for _, _, h in pieces])
+                raise
+            if not d.exists():
+                self.store.release([h for _, _, h in pieces])
+            self._held += [h for _, _, h in m["pieces"]]
+            with self._lock:
+                idx = self._indexes.pop(entry_id, None)
+                if idx:
+                    idx.close()       # requests still reading it finish first
+            self.recount(entry_id)
+
+    def wait_tidy(self, timeout: float) -> bool:
+        return self._tidied.wait(timeout)
+
+    def _tidy_extras(self, entry_id: str) -> None:
+        d = self.entry_dir(entry_id)
+        with self._entry_work(entry_id):
+            e = self.get(entry_id)
+            if e.status != "ready" or (d / ORIGINS).exists():
+                return
+            before = procs.folder_size(d)
+            extras = d / "extras"
+            for p in [p for p in extras.rglob("*") if p.is_file()]:
+                if p.relative_to(extras).as_posix() not in e.extras:
+                    p.unlink()                                 # a log collection's, listed nowhere
+
+            def same(name: str, head: bytes, rest) -> bool:
+                p = extras / name
+                if name not in e.extras or not p.exists():
+                    return name in e.extras
+                with open(p, "rb") as f:
+                    if f.read(len(head)) != head:
+                        return False
+                    while a := rest.read(CHUNK):
+                        if f.read(len(a)) != a:
+                            return False
+                    return not f.read(1)
+            original = self.original_path(entry_id)
+            if e.kind == "cpview":
+                p = extras / e.filename
+                origins = {e.filename: []} if not p.exists() or filecmp.cmp(p, original, shallow=False) else {}
+                if origins:
+                    p.unlink(missing_ok=True)
+            else:
+                origins = locate(original, same) if any(not history.is_history(x) for x in e.extras) else {}
+            self._drop_extras(d, origins)
+            for name in e.cpview:                              # a plain database is read where it is
+                p = extras / name
+                if not p.exists() and origins.get(name) == []:
+                    p = original
+                if p.exists() and cpview.is_plain(p):
+                    (d / "cpview" / (name.removesuffix(".gz") + ".sqlite")).unlink(missing_ok=True)
+            self.recount(entry_id)
+            freed = before - procs.folder_size(d)
+        if freed > 0:
+            actions.ok("tidy", entry_id, freed=freed)
 
     def index(self, entry_id: str) -> IndexDB:
         with self._lock:
@@ -552,6 +718,23 @@ class Library:
     def _disk(self, d: Path) -> int:
         """An entry's disk use: its folder plus its text's pieces as stored, counted as if it held them alone."""
         return _dir_size(d) + sum(self.store.stored_size(h) for h in sectionstore.map_hashes(d))
+
+    def recount(self, entry_id: str) -> None:
+        """Measure an entry's disk use again: opening its CPView charts unpacks the database into its folder."""
+        n = self._disk(self.entry_dir(entry_id))
+        with self._lock:
+            try:
+                e = self.get(entry_id)
+            except KeyError:
+                return
+            if e.disk_bytes != n:
+                e.disk_bytes = n
+                self._save(e)
+
+    def _recount_opened(self) -> None:
+        for e in self.list():
+            if e.status == "ready" and (self.entry_dir(e.id) / "cpview").is_dir():
+                self.recount(e.id)
 
     def _is_legacy(self, entry_id: str) -> bool:
         d = self.entry_dir(entry_id)
@@ -698,21 +881,10 @@ class Library:
         returns a callback mapping a stage's own 0..1 onto lo..hi. Overall progress never goes back, and the
         database is written at most every 2%."""
         last = [0.0]
-        marks: list[tuple[str, float]] = []      # (stage, when it started), for the dev page's timings
 
         def stage(name: str | None, at: float) -> None:
             last[0] = max(last[0], at)
-            if name:
-                marks.append((name, time.monotonic()))
             self._set_progress(entry_id, last[0], name)
-
-        def times() -> dict[str, float]:
-            ends = [m[1] for m in marks[1:]] + [time.monotonic()]
-            out: dict[str, float] = {}
-            for (name, at), end in zip(marks, ends):
-                out[name] = out.get(name, 0.0) + end - at
-            return out
-        stage.times = times  # type: ignore[attr-defined]
 
         def within(lo: float, hi: float):
             def cb(p: float) -> None:
@@ -734,6 +906,25 @@ class Library:
         return Materialized(info, kind="collection")
 
     def _index_job(self, entry_id: str) -> None:
+        """Index an entry (sections, facts, then its search index), and log what it cost in disk and memory."""
+        d = self.entry_dir(entry_id)
+        store = self.store.totals()["stored_bytes"]
+        with self._entry_work(entry_id), procs.watch(d) as peak:
+            self._index_run(entry_id)
+        try:
+            e = self.get(entry_id)
+        except KeyError:
+            return
+        if e.status != "ready":
+            return
+        upload = sum(p.stat().st_size for p in d.rglob("original*") if p.is_file())
+        gz = sum(p.stat().st_size for p in (d / "extras").rglob("*") if p.is_file() and "cpviewdb" in p.name.lower())
+        actions.ok("size", entry_id, group=capacity.kind_of(e.kind, e.facts, bool(gz)), upload=upload,
+                   disk=procs.folder_size(d), unpacked=peak.unpacked or None, tmp_peak=peak.disk,
+                   store_new=max(0, self.store.totals()["stored_bytes"] - store), cpview_gz=gz or None,
+                   rss_peak=peak.memory or None)
+
+    def _index_run(self, entry_id: str) -> None:
         """Phase 1: unpack, find sections, read facts. The cpinfo is browsable when this ends."""
         try:
             self.get(entry_id)
@@ -746,10 +937,10 @@ class Library:
         try:
             for p in d.glob("index*"):
                 p.unlink()
-            for p in (d / "cpinfo.info",):
+            for p in (d / "cpinfo.info", d / ORIGINS):
                 p.unlink(missing_ok=True)
-            shutil.rmtree(d / "extras", ignore_errors=True)
-            shutil.rmtree(d / "embedded", ignore_errors=True)
+            for x in ("extras", "embedded", "cpview"):
+                shutil.rmtree(d / x, ignore_errors=True)
             stage("Unpacking", 0.0)
             try:
                 m = materialize(self.original_path(entry_id), d, self.settings, within(0.0, 0.5))
@@ -759,12 +950,12 @@ class Library:
                 m = self._as_collection(entry_id, d)
             if m.kind == "cpview":
                 name = self.get(entry_id).filename
-                (d / "extras").mkdir(exist_ok=True)
-                shutil.copyfile(self.original_path(entry_id), d / "extras" / name)
+                self._drop_extras(d, {name: []})               # the upload is the database: nothing to copy
                 result.update(status="ready", error=None, progress=1.0, stage="", kind="cpview", extras=[name], cpview=[name],
                               facts={"Type": "CPView history"}, search_status="n/a")
                 raise _Done()
             collection = m.kind == "collection"
+            unpacked = [attached.DOMAINS] * bool(m.domain_archives) + [attached.VS_LEAN] * bool(m.vs_archives)
             if collection or m.domain_archives or m.vs_archives or (d / "attached").is_dir() or len(m.extras) > 1:
                 stage("Adding logs", 0.5)
             if not collection:
@@ -813,6 +1004,9 @@ class Library:
             result["cpview"] = [x for x in result["extras"] if is_cpview_name(x)]
             self._store_text(d, m.info_path)
             logsources.drop_files(d)       # their text is in the store now; unpacked again when the logs change
+            for x in unpacked:             # the same, unpacked again from the upload at the next index
+                shutil.rmtree(d / "attached" / x, ignore_errors=True)
+            self._drop_extras(d, {k: v for k, v in m.origins.items() if k in result["extras"]})
             result.update(status="ready", error=None, progress=1.0, stage="", search_status="building", search_progress=0.0,
                           kind="collection" if collection else "cpinfo")
         except _Done:
@@ -826,8 +1020,6 @@ class Library:
             actions.ok("index", entry_id, kind=result.get("kind"), status=result.get("status"),
                        secs=f"{time.monotonic() - t0:.1f}", sources=len(result.get("attachments") or []) or None,
                        source=src.get("kind") if src else None, source_title=src.get("title") if src else None)
-            devstats.stage_times(stage.times(), self.original_path(entry_id).stat().st_size
-                                 if self.original_path(entry_id).exists() else 0)
         if not d.exists():
             return  # deleted while indexing
         with self._lock:
@@ -1000,6 +1192,10 @@ class Library:
         return [x for x in extras if not history.is_history(x)] + names
 
     def _logs_job(self, entry_id: str) -> None:
+        with self._entry_work(entry_id):
+            self._logs_run(entry_id)
+
+    def _logs_run(self, entry_id: str) -> None:
         """Rebuild the logs part (every stored log source, against the main part's own files, deduplicated as a
         whole index would) without unpacking, parsing or searching the main upload again."""
         d = self.entry_dir(entry_id)
@@ -1035,7 +1231,6 @@ class Library:
             pieces = main_pieces + [[a + main_size, z + main_size, h] for a, z, h in new]
             try:
                 sectionstore.write_map(d, main_size + part.stat().st_size, pieces)
-                part_size = part.stat().st_size
             except BaseException:
                 self.store.release([h for _, _, h in new])
                 raise
@@ -1073,7 +1268,6 @@ class Library:
                 again = entry_id in self._again
                 self._again.discard(entry_id)
             actions.ok("add-logs", entry_id, sources=len(logs) or None, secs=f"{time.monotonic() - t0:.1f}")
-            devstats.stage_times({f"Logs only: {k}": v for k, v in stage.times().items()}, part_size)
         except KeyError:
             return                                   # deleted meanwhile
         except Exception as ex:  # noqa: BLE001 - the whole index rebuilds the same thing from the stored files

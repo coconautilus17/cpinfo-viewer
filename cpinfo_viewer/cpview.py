@@ -11,6 +11,7 @@ import re
 import shutil
 import sqlite3
 import threading
+from contextlib import contextmanager, nullcontext
 from functools import lru_cache
 from pathlib import Path
 
@@ -31,25 +32,46 @@ def is_cpview_name(name: str) -> bool:
     return "cpview" in n and (n.endswith(".dat") or n.endswith(".dat.gz") or n.endswith(".db") or n.endswith(".db.gz"))
 
 
-def prepare(src: Path, cache_dir: Path) -> Path:
-    """Return a plain SQLite copy of a CPView DB (.dat or .dat.gz), decompressed into cache_dir once, and again
-    when the database is rewritten (the Logs history DB changes when logs are added or removed)."""
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    out = cache_dir / (src.name.removesuffix(".gz") + ".sqlite")
+def is_plain(p: Path) -> bool:
+    with open(p, "rb") as f:
+        return f.read(16) == SQLITE_MAGIC
+
+
+def prepare(name: str, src: Path | None, cache_dir: Path, fetch, written=lambda: None) -> Path:
+    """The plain SQLite file of a CPView DB called name (.dat or .dat.gz). src: its file, None when it is not kept.
+    One that is plain already is used where it is; a packed one is unpacked into cache_dir once. fetch() opens it
+    from the upload (a context manager yielding (stream, size)) when neither is there. written() is called when it
+    was unpacked: from then on src is not needed."""
+    out = cache_dir / (name.removesuffix(".gz") + ".sqlite")
     with _lock:
-        if not out.exists() or out.stat().st_mtime < src.stat().st_mtime:
-            tmp = out.with_suffix(".tmp")
-            with open(src, "rb") as f:
+        if src is not None and src.exists():
+            if is_plain(src):
+                return src
+            if out.exists() and out.stat().st_mtime >= src.stat().st_mtime:
+                return out
+        elif out.exists():
+            return out
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_suffix(".tmp")
+        try:
+            with (_file(src) if src is not None and src.exists() else fetch()) as (f, _size):
                 head = f.read(2)
-            opener = gzip.open if head == b"\x1f\x8b" else open
-            with opener(src, "rb") as fi, open(tmp, "wb") as fo:
-                shutil.copyfileobj(fi, fo, 1 << 20)
-            with open(tmp, "rb") as f:
-                if f.read(16) != SQLITE_MAGIC:
-                    tmp.unlink()
-                    raise ValueError(f"{src.name} is not a CPView history database.")
+                f.seek(0)
+                with (gzip.open(f, "rb") if head == b"\x1f\x8b" else nullcontext(f)) as fi, open(tmp, "wb") as fo:
+                    shutil.copyfileobj(fi, fo, 1 << 20)
+            if not is_plain(tmp):
+                raise ValueError(f"{name} is not a CPView history database.")
             tmp.replace(out)
+        finally:
+            tmp.unlink(missing_ok=True)
+        written()
     return out
+
+
+@contextmanager
+def _file(p: Path):
+    with open(p, "rb") as f:
+        yield f, p.stat().st_size
 
 
 def _connect(db: Path) -> sqlite3.Connection:

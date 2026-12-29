@@ -139,3 +139,73 @@ def test_nested_inside_gzipped_tar(modern_tar_gz, modern_info, tmp_path, setting
     m = materialize(t, tmp_path / "e", settings)
     assert m.info_path.read_bytes() == modern_info.read_bytes()
     assert (tmp_path / "e" / "extras" / "after.txt").read_bytes() == b"after" * 5000
+
+
+# ---------- streaming, and reading a member back from the upload ----------
+def test_no_unpacked_copy_of_the_archive(modern_info, tmp_path, settings, monkeypatch):
+    """A .tar.gz is read from its gzip stream: nothing but the cpinfo and the extras is ever written."""
+    import cpinfo_viewer.formats as F
+    t = tmp_path / "o.tar.gz"
+    t.write_bytes(_tgz_bytes([("host.info", modern_info.read_bytes()), ("a.txt", b"a" * 9000)]))
+    seen = set()
+    real = F.nul.counted
+
+    def spy(chunk):
+        seen.update(p.name for p in (tmp_path / "e").rglob("*") if p.is_file())
+        return real(chunk)
+    monkeypatch.setattr(F.nul, "counted", spy)
+    m = materialize(t, tmp_path / "e", settings)
+    assert m.info_path.read_bytes() == modern_info.read_bytes()
+    assert not [n for n in seen if n.startswith(".unpacked")]
+
+
+def test_failed_unpack_leaves_nothing(modern_info, tmp_path, settings):
+    import os
+    t = tmp_path / "o.tar.gz"
+    data = _tgz_bytes([("a.txt", os.urandom(200_000)), ("host.info", modern_info.read_bytes() + os.urandom(300_000))])
+    t.write_bytes(data[: len(data) * 2 // 3])
+    with pytest.raises(FormatError, match="truncated or corrupt"):
+        materialize(t, tmp_path / "e", settings)
+    assert [p for p in (tmp_path / "e").rglob("*") if p.is_file()] == []
+    t.write_bytes(data[:-6])                                    # every member whole, the gzip checksum cut off
+    with pytest.raises(FormatError, match="truncated or corrupt"):
+        materialize(t, tmp_path / "e", settings)
+
+
+def test_ratio_limit_in_a_tar(tmp_path, modern_info):
+    s = Settings(data_dir=tmp_path / "d", max_ratio=2)
+    t = tmp_path / "o.tar.gz"
+    t.write_bytes(_tgz_bytes([("host.info", modern_info.read_bytes()), ("a.txt", b"a" * 3_000_000)]))
+    with pytest.raises(FormatError, match="ratio limit"):
+        materialize(t, tmp_path / "e", s)
+
+
+@pytest.mark.parametrize("gz", [False, True])
+def test_members_read_back_from_the_upload(modern_info, tmp_path, settings, gz):
+    """origins says where each extra is in the upload (inside a nested cpinfo archive too, same names apart), and
+    open_member reads exactly those bytes back."""
+    from cpinfo_viewer.formats import open_member
+    inner = _tgz_bytes([("host.info", modern_info.read_bytes()), ("in/db.CPViewDB.dat.gz", b"inner db")])
+    members = [("d1/same.log", b"one"), ("x/host.info.tar.gz", inner), ("d2/same.log", b"two"), ("z.bin", b"\0" * 9000)]
+    t = tmp_path / ("o.tar.gz" if gz else "o.tar")
+    t.write_bytes(_tgz_bytes(members)) if gz else _tar(t, members)
+    e = tmp_path / "e"
+    m = materialize(t, e, settings)
+    names = {p.relative_to(e / "extras").as_posix() for p in m.extras}
+    assert names == set(m.origins) == {"same.log", "d2_same.log", "db.CPViewDB.dat.gz", "z.bin"}
+    for name, chain in m.origins.items():
+        with open_member(t, chain) as (f, size):
+            data = f.read()
+        assert data == (e / "extras" / name).read_bytes() and size == len(data)
+    with open_member(t, []) as (f, size):                        # no chain: the upload itself
+        assert f.read() == t.read_bytes() and size == t.stat().st_size
+
+
+def test_locate_names_the_members_without_writing(modern_info, tmp_path, settings):
+    from cpinfo_viewer.formats import locate
+    inner = _tgz_bytes([("host.info", modern_info.read_bytes()), ("db.dat.gz", b"inner db")])
+    t = _tar(tmp_path / "o.tar", [("a/n.log", b"1"), ("x/host.info.tar.gz", inner), ("b/n.log", b"2")])
+    m = materialize(t, tmp_path / "e", settings)
+    before = sorted(tmp_path.rglob("*"))
+    assert locate(t) == m.origins
+    assert sorted(tmp_path.rglob("*")) == before

@@ -1,5 +1,6 @@
 import { api } from './api.js';
 import { h, highlight } from './util.js';
+import { tokenAt } from './mirror.js';
 
 const ROW = 21;          // px, matches --row
 const CHUNK = 1000;      // lines per fetch
@@ -8,17 +9,19 @@ const MAX_CHUNKS = 40;   // keep at most this many chunks in memory
 
 // Virtualized, read-only view of one section. Line numbers follow DiagnosticsView (1 = opening marker).
 export class TextView {
-  constructor(container, { entryId, sid, total, highlightRange, onHighlight }) {
+  constructor(container, { entryId, sid, total, highlightRange, onHighlight, onMark }) {
     this.entryId = entryId; this.sid = sid; this.total = total;
     this.chunks = new Map(); this.pending = new Map();
     this.findRe = null; this.current = null;
     this.hl = highlightRange || null; this.anchor = null;
     this.onHighlight = onHighlight || (() => {});
+    this.markRe = null; this.diff = null; this.level = null;       // the marked word; changed lines; the line level with the other side
     this.el = h('div', { class: 'tv', tabindex: '0' });
     this.inner = h('div', { class: 'tv-inner', style: { height: total * ROW + 'px' } });
     this.el.append(this.inner);
     container.append(this.el);
     this.el.addEventListener('scroll', () => this.paint());
+    if (onMark) this.el.addEventListener('dblclick', (e) => { const at = this.charAt(e); if (at) onMark(tokenAt(...at)); });
     this.ro = new ResizeObserver(() => this.paint());
     this.ro.observe(this.el);
     this.paint();
@@ -35,6 +38,32 @@ export class TextView {
   }
 
   setFind(re, current) { this.findRe = re; this.current = current || null; this.paint(true); }
+
+  // The line's text and the character a double-click landed on
+  charAt(e) {
+    const text = e.target.closest('.tv-text');
+    const sel = getSelection();
+    if (!text || !sel.anchorNode || !text.contains(sel.anchorNode)) return null;
+    const r = document.createRange();
+    r.setStart(text, 0);
+    r.setEnd(sel.anchorNode, sel.anchorOffset);
+    return [text.textContent, r.toString().length];
+  }
+
+  setMark(re) { this.markRe = re; this.paint(true); }
+
+  /** ranges: [[from, to]] changed lines (to not included; [n, n]: lines missing before n), or null */
+  setDiff(ranges) { this.diff = ranges; this.paint(true); }
+
+  setLevel(n) { if (this.level !== n) { this.level = n; this.paint(true); } }
+
+  diffClass(n) {
+    if (!this.diff) return '';
+    let lo = 0, hi = this.diff.length;                    // the first change that ends after line n
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (this.diff[mid][1] > n || (this.diff[mid][0] === n && this.diff[mid][1] === n)) hi = mid; else lo = mid + 1; }
+    const d = this.diff[lo];
+    return !d || d[0] > n ? '' : d[0] === d[1] ? ' gap' : ' df';
+  }
 
   setHighlight(range) { this.hl = range; this.paint(true); }
 
@@ -71,8 +100,8 @@ export class TextView {
       const inHl = this.hl && n >= this.hl[0] && n <= this.hl[1];
       const num = h('span', { class: 'n', title: 'Click to highlight, Shift+click to extend' }, String(n));
       num.addEventListener('click', (e) => this.clickLine(n, e.shiftKey));
-      const row = h('div', { class: 'tv-row' + (inHl ? ' hl' : '') + (n === this.current ? ' cur' : ''), style: { top: (n - 1) * ROW + 'px' } },
-        num, h('span', {}, text === null ? '' : highlight(text, this.findRe)));
+      const row = h('div', { class: 'tv-row' + (inHl ? ' hl' : '') + (n === this.current ? ' cur' : '') + (n === this.level ? ' lvl' : '') + this.diffClass(n), style: { top: (n - 1) * ROW + 'px' } },
+        num, h('span', { class: 'tv-text' }, text === null ? '' : highlight(text, this.findRe, this.markRe)));
       frag.append(row);
     }
     this.inner.replaceChildren(frag);

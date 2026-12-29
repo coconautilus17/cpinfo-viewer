@@ -67,8 +67,9 @@ export function markedText(s) {
 }
 
 // Highlight every match of `re` in `text` as <mark> nodes.
-export function highlight(text, re) {
-  if (!re) return [document.createTextNode(text)];
+export function highlight(text, re, marked) {      // marked: a second pattern, shown its own way outside re's matches
+  if (!re) return marked ? highlight(text, marked).map((n) => { if (n.nodeType === 1) n.className = 'mk'; return n; }) : [document.createTextNode(text)];
+  if (marked) return highlight(text, re).flatMap((n) => (n.nodeType === 1 ? [n] : highlight(n.data, null, marked)));
   const out = [];
   let last = 0;
   re.lastIndex = 0;

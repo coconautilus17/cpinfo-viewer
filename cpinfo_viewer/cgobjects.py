@@ -206,7 +206,7 @@ def objects(f, dg=None) -> dict | None:
     None when the upload has neither the dumps nor cloud_proxy.elg. dg: the entry's cgdigest.Digest (built from f
     when not given)."""
     meta = _digest(f, dg).meta
-    objs = [dict(o) for o in meta["objects"]]
+    objs = [dict(o) for o in meta["objects"] if o["type"] not in cloudguard.BUILT_IN]
     if not objs and not meta["records"]:
         return None
     order = {"datacenter": 0, "imported": 1, "query": 2, "application": 3}

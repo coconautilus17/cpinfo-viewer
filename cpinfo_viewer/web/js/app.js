@@ -76,14 +76,14 @@ function route() {
   const share = location.pathname.match(/^\/s\/([a-z0-9]+)$/i);
   if (share) return openShare(share[1]);
   const hash = location.hash || '#/library';
-  const [, page, arg] = hash.match(/^#\/([a-z]+)\/?([^/]*)/) || [, 'library', ''];
+  const [, page, arg, tail] = hash.match(/^#\/([a-z]+)\/?([^/]*)\/?(.*)/) || [, 'library', '', ''];
   for (const a of document.querySelectorAll('[data-nav]')) a.classList.toggle('on', a.dataset.nav === (page === 'entry' ? 'viewer' : page));
   if (page === 'entry' || page === 'viewer') {
     const id = page === 'entry' ? arg : prefs.get().lastEntry;
     if (!id) { location.hash = '#/library'; return; }
     current = viewer;
     if (before !== viewer) wink();       // the owl winks as the Viewer opens
-    viewer.render(app, ctx, id, null);
+    viewer.render(app, ctx, id, null, { all: tail === 'all' });   // #/entry/<id>/all: every entry of its case
   } else if (page === 'categories') {
     current = categories;
     categories.render(app, ctx);
@@ -106,7 +106,7 @@ async function openShare(code) {
   try {
     const sh = await api.share(code);
     if (!sh.entry_exists) { app.textContent = 'This shared cpinfo was deleted from the library.'; return; }
-    history.replaceState(null, '', '/#/entry/' + sh.entry);
+    history.replaceState(null, '', '/#/entry/' + sh.entry + (sh.state && sh.state.case ? '/all' : ''));
     current = viewer;
     for (const a of document.querySelectorAll('[data-nav]')) a.classList.toggle('on', a.dataset.nav === 'viewer');
     viewer.render(app, ctx, sh.entry, sh.state);

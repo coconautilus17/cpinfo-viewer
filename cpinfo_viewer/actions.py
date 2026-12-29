@@ -124,7 +124,7 @@ def message(ex: BaseException) -> str:
 def failed(action: str, entry: str, ex: BaseException, **kw) -> None:
     text = str(ex).strip("'\"") or type(ex).__name__
     tb = trace(ex)
-    log.warning("%-9s %s FAILED %s: %s%s", action, entry or "-", _fields(kw), text, "\n" + tb if tb else "")
+    log.warning("%-9s %s FAILED %s: %s%s", action, entry or "-", _fields(kw) + " " if kw else "", text, "\n" + tb if tb else "")
     _tell(action, entry, kw, text)
 
 

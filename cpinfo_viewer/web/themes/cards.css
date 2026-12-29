@@ -42,3 +42,7 @@
 [data-theme="cards"] .content { border-radius: 0 0 18px 18px; overflow: hidden; }
 [data-theme="cards"] .tv-row .n { border-right: 0; }
 [data-theme="cards"] .tv-row.hl { border-radius: 8px; }
+
+/* the mirror view */
+[data-theme="cards"] .pane { gap: 12px; }
+[data-theme="cards"] .mirror-bar { border: 0; border-radius: 18px; padding: 8px 14px; box-shadow: 0 2px 10px color-mix(in srgb, var(--ink) 7%, transparent); }

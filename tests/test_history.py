@@ -253,5 +253,5 @@ def test_prepare_refreshes_its_copy_when_the_database_is_rewritten(tmp_path):
         out.add(table, {"Timestamp": 1000 + n, "v": 1.0})
         out.write(src)
         os.utime(src, (time.time() + 100 + n, time.time() + 100 + n))
-        db = cpview.prepare(src, tmp_path / "cache")
+        db = cpview.prepare(src.name, src, tmp_path / "cache", None)
         assert [t["name"] for t in cpview.schema(db)["tables"]] == [table]

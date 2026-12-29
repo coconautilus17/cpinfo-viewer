@@ -97,3 +97,55 @@ def test_pieced_text_reads_like_the_file(tmp_path):
         assert t.read(a, z) == raw[a:z]
     assert list(S.iter_lines(t, 0, len(raw)))[:2] == [b"head\n", b"small one\n"]
     assert b"".join(S.iter_lines(t, 0, len(raw))) == raw
+
+
+# ---------- cutting by content ----------
+def _lines(n, seed=0):
+    import random
+    r = random.Random(seed)
+    return [b"%08x %s\n" % (r.getrandbits(32), b"x" * r.randrange(20, 90)) for _ in range(n)]
+
+
+def test_near_identical_text_shares_its_pieces(tmp_path):
+    """A file that gained lines at the front, in the middle and at the end keeps most of its pieces."""
+    st = _store(tmp_path)
+    lines = _lines(60_000)
+    a, b = tmp_path / "a", tmp_path / "b"
+    a.write_bytes(b"".join(lines))
+    b.write_bytes(b"".join([b"new first\n", *lines[:30_000], b"new middle\n", *lines[30_000:], b"new last\n"]))
+    size = a.stat().st_size
+    pa = S.store_file(st, a, [0, size])
+    pb = S.store_file(st, b, [0, b.stat().st_size])
+    sizes = [z - x for x, z, _ in pa]
+    assert max(sizes) <= S.CUT_MAX and min(sizes[:-1]) >= S.CUT_MIN
+    new = {h for _, _, h in pb} - {h for _, _, h in pa}
+    assert len(pa) > 15 and len(new) <= 4
+    for p, pieces in ((a, pa), (b, pb)):
+        assert S.PiecedText(st, p.stat().st_size, pieces).read(0, 1 << 40) == p.read_bytes()
+
+
+def test_cuts_do_not_depend_on_how_the_text_is_read(monkeypatch):
+    data = b"".join(_lines(40_000, 3))
+    read = lambda a, z: data[a:z]                                                         # noqa: E731
+    whole = list(S.chunks(read, 0, len(data)))
+    monkeypatch.setattr(S, "CUT_WINDOW", S.CUT_MAX + 1000)
+    assert list(S.chunks(read, 0, len(data))) == whole
+    assert b"".join(whole) == data
+
+
+def test_text_with_no_line_ends_is_still_cut():
+    data = b"\x01" * (3 * S.CUT_MAX + 5)
+    assert [len(c) for c in S.chunks(lambda a, z: data[a:z], 0, len(data))] == [S.CUT_MAX] * 3 + [5]
+
+
+def test_recut_an_earlier_map(tmp_path):
+    """A map of whole sections (0.5) becomes the map a fresh index would write; the text reads the same."""
+    st = _store(tmp_path)
+    raw = b"".join(_lines(30_000, 5))
+    info = tmp_path / "t"
+    info.write_bytes(b"small\n" + raw)
+    old = [[0, 6, st.put(b"small\n")], [6, 6 + len(raw), st.put(raw)]]
+    new = S.recut(st, len(raw) + 6, old)
+    assert new == S.store_file(st, info, [0, 6, len(raw) + 6])
+    assert S.PiecedText(st, len(raw) + 6, new).read(0, 1 << 40) == info.read_bytes()
+    assert st.refs(old[1][2]) == 1                                # the caller lets go of the old pieces
